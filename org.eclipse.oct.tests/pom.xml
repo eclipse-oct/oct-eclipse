@@ -12,105 +12,50 @@
     </parent>
 
     <artifactId>org.eclipse.oct.tests</artifactId>
-    <packaging>eclipse-test-plugin</packaging>
+    <packaging>eclipse-plugin</packaging>
 
     <name>Eclipse OCT Tests</name>
-    <description>Integration tests for the Eclipse OCT plugin. Spins up the real
-        open-collaboration-server and the native oct-service-process executable and
-        drives the plugin's own internal classes to verify the host/guest handshake
-        and file-system path conversion against the OCT protocol.</description>
+    <description>Headless conformance tests for classes deliberately kept workbench-free
+        (see VersionedDocument / DocumentRegistry). A fragment of org.eclipse.oct, so
+        Tycho resolves it against the target platform the same way it would an
+        eclipse-test-plugin — but driven by the default Maven `test` phase through a
+        plain maven-surefire-plugin instead of tycho-surefire-plugin, so it never boots
+        OSGi, needs no workbench and no useUIHarness. For integration tests that need a
+        real workbench, see the sibling org.eclipse.oct.tests.ui module.</description>
 
     <build>
         <plugins>
+            <!-- Deliberately maven-surefire-plugin, not tycho-surefire-plugin: that is
+                 what keeps this module OSGi-free, see the module description above.
+                 JUnit itself comes from the MANIFEST.MF Require-Bundle entries (same
+                 [6.0.3,7.0.0) range as org.eclipse.oct.tests.ui, resolved against the
+                 same target-platform pin) rather than a Maven Central <dependency> —
+                 consistent with how every other Tycho-resolved artifact in this module
+                 is declared. Because those bundles carry Tycho's own groupId rather than
+                 org.junit.jupiter/org.junit.platform, Surefire's provider auto-detection
+                 cannot see them; forcing the JUnit Platform provider explicitly below
+                 sidesteps that instead of relying on detection. -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-antrun-plugin</artifactId>
-                <version>3.1.0</version>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+                <dependencies>
+                    <dependency>
+                        <groupId>org.apache.maven.surefire</groupId>
+                        <artifactId>surefire-junit-platform</artifactId>
+                        <version>3.2.5</version>
+                    </dependency>
+                </dependencies>
                 <executions>
                     <execution>
-                        <id>stage-binary-for-test-runtime</id>
-                        <phase>generate-resources</phase>
+                        <id>default-test</id>
+                        <phase>test</phase>
                         <goals>
-                            <goal>run</goal>
+                            <goal>test</goal>
                         </goals>
-                        <configuration>
-                            <target>
-                                <copy todir="${project.basedir}/oct-bin" failonerror="false">
-                                    <fileset dir="${oct.binaries.dir}" includes="${oct.local.binary.name}"
-                                             erroronmissingdir="false"/>
-                                </copy>
-                                <chmod file="${project.basedir}/oct-bin/${oct.local.binary.name}" perm="ugo+rx"
-                                       osfamily="unix" failonerror="false"/>
-                            </target>
-                        </configuration>
                     </execution>
                 </executions>
             </plugin>
-
-            <plugin>
-                <groupId>org.eclipse.tycho</groupId>
-                <artifactId>tycho-surefire-plugin</artifactId>
-                <version>${tycho.version}</version>
-                <configuration>
-                    <!-- The org.eclipse.oct host bundle's Activator extends AbstractUIPlugin and
-                         populates an ImageRegistry on start, so we launch the workbench harness.
-                         Tests themselves are pure JUnit 5 and never touch SWT. -->
-                    <useUIHarness>true</useUIHarness>
-                    <providerHint>junit6</providerHint>
-                    <trimStackTrace>false</trimStackTrace>
-                    <forkedProcessTimeoutInSeconds>300</forkedProcessTimeoutInSeconds>
-                    <argLine>${oct.tests.argLine}</argLine>
-                    <systemProperties>
-                        <!-- Point tests at the sibling open-collaboration-tools checkout so
-                             they can locate the OCT server entry point (bin/server). -->
-                        <oct.project.path>${oct.project.path}</oct.project.path>
-                        <!-- Read by OctTestServer to raise java.util.logging to FINE, e.g. to
-                             see the Node OCT server's own console output. -->
-                        <oct.tests.logLevel>${oct.tests.logLevel}</oct.tests.logLevel>
-                    </systemProperties>
-                    <dependencies>
-                        <!-- Version left at 0.0.0: org.eclipse.oct.target pins these to the
-                             JUnit 6 (6.0.3) set explicitly, so this unconstrained range
-                             resolves unambiguously. See org.eclipse.oct.target for why an
-                             explicit pin is required. -->
-                        <dependency>
-                            <type>eclipse-plugin</type>
-                            <artifactId>junit-jupiter-engine</artifactId>
-                            <version>0.0.0</version>
-                        </dependency>
-                        <dependency>
-                            <type>eclipse-plugin</type>
-                            <artifactId>junit-platform-launcher</artifactId>
-                            <version>0.0.0</version>
-                        </dependency>
-                    </dependencies>
-                </configuration>
-            </plugin>
         </plugins>
     </build>
-
-    <properties>
-        <!-- Empty by default; the macos profile below overrides it with
-             -XstartOnFirstThread, which SWT requires when running the workbench
-             harness on macOS. -->
-        <oct.tests.argLine></oct.tests.argLine>
-        <!-- Override with -Doct.tests.logLevel=FINE for verbose java.util.logging
-             output (e.g. the Node OCT server's own console lines, normally
-             suppressed — see OctTestServer). -->
-        <oct.tests.logLevel>INFO</oct.tests.logLevel>
-    </properties>
-
-    <profiles>
-        <profile>
-            <id>macos</id>
-            <activation>
-                <os>
-                    <family>mac</family>
-                </os>
-            </activation>
-            <properties>
-                <oct.tests.argLine>-XstartOnFirstThread</oct.tests.argLine>
-            </properties>
-        </profile>
-    </profiles>
 </project>

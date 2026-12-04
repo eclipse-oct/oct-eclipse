@@ -24,17 +24,35 @@ public final class IgnoreMatcher {
 
 	private static final Logger LOG = Logger.getLogger(IgnoreMatcher.class.getName());
 
-	private static volatile List<PathMatcher> matchers = compile(OCTSettings.getInstance().getIgnorePatterns());
-
-	static {
-		OCTSettings.getInstance().addIgnorePatternsChangeListener(patterns -> matchers = compile(patterns));
-	}
+	/**
+	 * {@code null} until first needed. Deliberately not initialized by a field
+	 * initializer or a static block: either would reach {@link OCTSettings}
+	 * (backed by Eclipse preferences) the moment this class is merely loaded —
+	 * which {@link #compile} and {@link #matches} must not do, since those stay
+	 * pure and headlessly testable against explicit pattern lists.
+	 */
+	private static volatile List<PathMatcher> matchers;
 
 	private IgnoreMatcher() {
 	}
 
 	public static boolean isIgnored(String simpleName) {
-		return matches(matchers, simpleName);
+		return matches(ensureMatchers(), simpleName);
+	}
+
+	private static List<PathMatcher> ensureMatchers() {
+		List<PathMatcher> current = matchers;
+		if (current == null) {
+			synchronized (IgnoreMatcher.class) {
+				current = matchers;
+				if (current == null) {
+					current = compile(OCTSettings.getInstance().getIgnorePatterns());
+					OCTSettings.getInstance().addIgnorePatternsChangeListener(patterns -> matchers = compile(patterns));
+					matchers = current;
+				}
+			}
+		}
+		return current;
 	}
 
 	public static List<PathMatcher> compile(List<String> patterns) {

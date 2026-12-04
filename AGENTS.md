@@ -16,23 +16,38 @@ Run from the repo root.
 ```sh
 mvn install -DskipTests               # one-time reactor install, ~30s — needed before any single-module command below
 mvn clean verify                      # full build + native executable + all tests, ~3m15s (tests dominate, ~2m45s)
-mvn -pl org.eclipse.oct.tests -am -Dtycho.mode=maven integration-test -Dtest=<ClassName>   # single test class, once installed
+mvn -pl org.eclipse.oct.tests test -Dtest=<ClassName>                                         # headless class, no OSGi, once installed
+mvn -pl org.eclipse.oct.tests.ui -am -Dtycho.mode=maven integration-test -Dtest=<ClassName>    # UI-harness class, once installed
 ```
 
 - There is no separate lint/typecheck command — `mvn clean verify` (Tycho
   compiler + PDE manifest checks) is the full verification, and it currently
   passes cleanly on a fresh checkout (verified 2026-09-25, 103/103 tests).
-- The single-test command's timing depends heavily on what the class spins up:
-  a pure unit-style class (e.g. `OctPathsTest`) runs in ~12s, but most
-  integration classes launch a real `oct-service-process` and/or the PDE UI
-  harness and take 30-55s (`PathConversionTest` ~30s, `HandshakeTest` ~45s,
-  `EditorAdoptionTest` ~52s — timed 2026-09-25) — plan for the latter, not the
-  former, when picking a timeout.
-- The single-test form runs the `integration-test` phase, not `test`: since
-  Tycho 5.0 the `tycho-surefire-plugin:test` goal (it launches an OSGi runtime
-  to run tests, so Tycho classifies it as an integration test) is bound to
-  `integration-test` rather than `test` — `-Dtycho.mode=maven test` silently
-  runs zero tests under this Tycho version.
+- Two test modules, split by whether they need a real workbench.
+  `org.eclipse.oct.tests` holds headless conformance tests for classes kept
+  deliberately workbench-free (e.g. `VersionedDocument`): a fragment of
+  `org.eclipse.oct` for target-platform dependency resolution, but driven by
+  the default Maven `test` phase through a plain `maven-surefire-plugin`
+  instead of `tycho-surefire-plugin` — no OSGi boot, no `useUIHarness`, a
+  class should run in a couple of seconds. `org.eclipse.oct.tests.ui` holds
+  the integration tests that need one (`org.eclipse.oct`'s own
+  `AbstractUIPlugin` Activator requires a workbench on bundle start, which
+  every test in that module inherits regardless of what it touches itself).
+- The `org.eclipse.oct.tests.ui` single-test command's timing depends heavily
+  on what the class spins up: a pure unit-style class (e.g. `OctPathsTest`)
+  runs in ~12s, but most integration classes launch a real
+  `oct-service-process` and/or the PDE UI harness and take 30-55s
+  (`PathConversionTest` ~30s, `HandshakeTest` ~45s, `EditorAdoptionTest` ~52s
+  — timed 2026-09-25) — plan for the latter, not the former, when picking a
+  timeout. `org.eclipse.oct.tests` classes carry no such cost — there is no
+  OSGi runtime to launch.
+- `org.eclipse.oct.tests.ui`'s single-test form runs the `integration-test`
+  phase, not `test`: since Tycho 5.0 the `tycho-surefire-plugin:test` goal
+  (it launches an OSGi runtime to run tests, so Tycho classifies it as an
+  integration test) is bound to `integration-test` rather than `test` —
+  `-Dtycho.mode=maven test` silently runs zero tests under this Tycho
+  version. `org.eclipse.oct.tests` has no such binding: it never leaves the
+  `test` phase, because `maven-surefire-plugin` is what runs it.
 - The `-Dtycho.mode=maven` single-test form needs `org.eclipse.oct` already
   built and installed to the local `.m2` repo (via `mvn install -DskipTests`
   or a prior full build) — it fails with "Missing requirement: osgi.bundle;
@@ -44,12 +59,19 @@ mvn -pl org.eclipse.oct.tests -am -Dtycho.mode=maven integration-test -Dtest=<Cl
   pins the JUnit units to the 6.0.3 set explicitly (a `version="0.0.0"` range
   lets p2 mix engine/launcher versions across the two sets depending on mirror
   sync timing, producing an `AbstractMethodError` from `ExtensionContext`).
-  `org.eclipse.oct.tests`'s `MANIFEST.MF` `Require-Bundle` range and its
+  `org.eclipse.oct.tests.ui`'s `MANIFEST.MF` `Require-Bundle` range and its
   `tycho-surefire-plugin` `providerHint` (`junit6`) must stay in lockstep with
   that pin — Tycho's JUnit provider fragments are version-specific
   (`org.eclipse.tycho.surefire.junit5` only imports `org.junit.jupiter.api`
   `[5,6)`, `.junit6` imports `[6,7)`), so a `providerHint` mismatched to the
-  target's actual Jupiter major version reproduces the same error.
+  target's actual Jupiter major version reproduces the same error. The same
+  pin applies to `org.eclipse.oct.tests`'s `MANIFEST.MF` `Require-Bundle`
+  range (also `[6.0.3,7.0.0)`), but there is no `providerHint` to keep in
+  lockstep with it: `maven-surefire-plugin`'s own JUnit Platform provider
+  auto-detection cannot see a Tycho/p2-resolved `eclipse-plugin` unit (it
+  carries Tycho's own groupId, not `org.junit.jupiter`/`org.junit.platform`),
+  so that module's `pom.xml` forces the provider explicitly instead via a
+  `surefire-junit-platform` plugin dependency.
 - CI runs the very same `mvn clean verify` — see
   [.github/workflows/build.yml](.github/workflows/build.yml), on every push to
   `main` and every pull request. It runs in two stages: a `binaries` matrix
@@ -86,9 +108,14 @@ mvn -pl org.eclipse.oct.tests -am -Dtycho.mode=maven integration-test -Dtest=<Cl
   A local build only fills the fragment for the machine it runs on; CI's
   per-platform matrix hands all three to one Tycho run via
   `-Doct.binaries.dir`. macOS x86_64 is deliberately not built.
-- `org.eclipse.oct.tests/` — JUnit 5 integration tests (Tycho
+- `org.eclipse.oct.tests/` — headless JUnit conformance tests for workbench-free
+  classes (e.g. `VersionedDocument`). A fragment of `org.eclipse.oct` for
+  dependency resolution, like `.tests.ui` below, but `eclipse-plugin` packaging
+  driven by plain `maven-surefire-plugin` — no OSGi, no workbench.
+- `org.eclipse.oct.tests.ui/` — JUnit integration tests (Tycho
   `eclipse-test-plugin`); spin up a real OCT server + native service process
-  and drive the plugin's actual internal classes.
+  and drive the plugin's actual internal classes. Needs a workbench because
+  `org.eclipse.oct`'s own Activator does, not because the tests themselves do.
 - `org.eclipse.oct.feature/`, `org.eclipse.oct.repository/` — Eclipse feature
   and p2 update site packaging.
 - `org.eclipse.oct.target/` — the pinned target platform (Eclipse 2026-03).

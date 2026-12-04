@@ -211,5 +211,6 @@ jobs:
           name: test-output
           path: |
             oct-eclipse/org.eclipse.oct.tests/target/surefire-reports/**
-            oct-eclipse/org.eclipse.oct.tests/target/work/data/.metadata/.log
+            oct-eclipse/org.eclipse.oct.tests.ui/target/surefire-reports/**
+            oct-eclipse/org.eclipse.oct.tests.ui/target/work/data/.metadata/.log
           if-no-files-found: ignore
