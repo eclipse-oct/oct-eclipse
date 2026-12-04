@@ -22,12 +22,25 @@ on:
           environment variable OCT_TESTS_DEBUG_LOGGING to "true" instead.
         type: boolean
         default: false
+      oct_ref:
+        description: >-
+          open-collaboration-tools ref to build against — a tag, branch or
+          SHA, e.g. "main" to see what upstream has drifted to. Leave empty
+          for the pinned default below. Applies to both jobs at once.
+        type: string
+        default: ''
 
 # The suite is dominated by serial Eclipse test runtime (~3 minutes), so a
 # newer push to the same branch should cancel the run it just made obsolete.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+# open-collaboration-tools version is pinned. The literal here is the only
+# place it is written; a manual run can override it via the oct_ref input
+# (absent on push/PR, where it evaluates to null and falls through).
+env:
+  OCT_REF: ${{ github.event.inputs.oct_ref || 'v0.3.1' }}
 
 jobs:
   # The oct-service-process executable is a Node single-executable bundle, so it
@@ -54,7 +67,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: eclipse-oct/open-collaboration-tools
-          ref: main
+          ref: ${{ env.OCT_REF }}
           path: open-collaboration-tools
 
       - name: Set up Node.js
@@ -115,7 +128,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: eclipse-oct/open-collaboration-tools
-          ref: main
+          ref: ${{ env.OCT_REF }}
           path: open-collaboration-tools
 
       # Flattened into one directory, which is what oct.binaries.dir expects:

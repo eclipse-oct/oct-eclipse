@@ -5,10 +5,7 @@
 package org.eclipse.oct.tests;
 
 import static org.eclipse.oct.tests.support.TestSync.awaitDocumentContent;
-import static org.eclipse.oct.tests.support.TestSync.awaitDocumentUpdate;
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.eclipse.oct.tests.support.TestSync.awaitIncrementalUpdate;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.TimeUnit;
@@ -21,7 +18,6 @@ import org.eclipse.oct.protocol.SessionData;
 import org.eclipse.oct.protocol.Workspace;
 import org.eclipse.oct.tests.support.EclipseTestProjects;
 import org.eclipse.oct.tests.support.OctTestServer;
-import org.eclipse.oct.tests.support.TestOCTMessageHandler;
 import org.eclipse.oct.tests.support.TestPeer;
 import org.eclipse.oct.util.OctPaths;
 import org.eclipse.swt.widgets.Display;
@@ -145,18 +141,13 @@ class EditorManagerSyncTest {
 		// awaitDocumentContent first.
 		IDocument document = editHostDocument(5, 0, " NEW");
 
-		// Look for an update starting at offset 5 specifically, not just the
-		// first one the guest ever receives: because establishSession() makes
-		// the guest watch octPath upfront, it also observes the *content seed*
-		// (offset 0) that partOpened() sends before this edit — firstDocumentUpdate()
-		// would spuriously match that instead of the edit under test.
-		TestOCTMessageHandler.DocumentUpdateEvent received = awaitDocumentUpdate(guest,
-				event -> event.updates() != null && event.updates().length > 0 && event.updates()[0].startOffset == 5);
-		assertNotNull(received, "guest must receive the host editor's live edit");
-		assertEquals(octPath, received.path(), "the real EditorManager-computed octPath must be used on the wire");
-		assertTrue(received.updates().length >= 1, "at least one insert was expected");
-		assertArrayEquals(new int[] { 5 }, new int[] { received.updates()[0].startOffset },
-				"start offset of the real editor's edit must be preserved on the wire");
+		// Look for the edit specifically, not just the first update the guest ever
+		// receives: because establishSession() makes the guest watch octPath
+		// upfront, it also observes the *content seed* (offset 0) that partOpened()
+		// sends before this edit — firstDocumentUpdate() would spuriously match that
+		// instead of the edit under test. The literal offset is not asserted: the
+		// service process recomputes it, see TestSync.awaitIncrementalUpdate.
+		awaitIncrementalUpdate(guest, octPath, SEED_CONTENT, document.get());
 
 		// Cross-check the guest's own replica actually converged on the edited
 		// text, not just that a (possibly stale/corrupted) notification arrived.

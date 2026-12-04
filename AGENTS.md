@@ -59,9 +59,17 @@ mvn -pl org.eclipse.oct.tests -am -Dtycho.mode=maven integration-test -Dtest=<Cl
   Node single-executable bundle can only be built on the platform it targets,
   and an update site built on one runner alone would ship a binary that is
   unusable everywhere else. It checks this repo and `open-collaboration-tools`
-  out as siblings and tracks that project's `main`, so an upstream commit can
-  turn a PR red with nothing changed here; pin the `ref:` in the workflow if
-  that ever gets in the way. The suite needs a display there
+  out as siblings, pinned to that project's **`v0.3.1`** tag — both checkouts
+  (the `binaries` matrix and `build`) must name the same ref, or the executable
+  and the test server come from different protocol versions. It used to track
+  `main`, which turned PRs red for upstream commits nobody here made: the
+  `diffText` rewrite in upstream `9d65d50` recomputes every edit as a
+  whole-buffer diff instead of forwarding reported offsets, which broke three
+  offset-asserting tests. Bumping the pin is therefore a deliberate step, and
+  it is how you find out what upstream changed. The pin lives in one place,
+  the workflow-level `env.OCT_REF`; a manual "Run workflow" can override it
+  for a single run with the `oct_ref` input (e.g. `main`, to see what upstream
+  has drifted to) without touching the committed pin. The suite needs a display there
   (`useUIHarness=true`), hence `xvfb-run`. The p2 update site is kept as a
   build artifact; test reports and the workbench `.log` are uploaded on
   failure. Pass `-Doct.tests.logLevel=FINE` (or the `debug_logging` dispatch
