@@ -49,6 +49,7 @@ public final class OctTestServer {
 
 	private static OctTestServer instance;
 	private static volatile String cachedNodeExecutable;
+	private static volatile boolean shuttingDown;
 
 	static {
 		applyLogLevelFromSystemProperty();
@@ -120,12 +121,21 @@ public final class OctTestServer {
 		Process p = pb.start();
 
 		CountDownLatch ready = new CountDownLatch(1);
+		// Keep the tail of the server's console output so that, if the server dies
+		// mid-run, the reason is visible without having to re-run at FINE level.
+		// Otherwise the only symptom in the tests is the service process's opaque
+		// "TypeError: fetch failed" (= server unreachable).
+		java.util.Deque<String> recentOutput = new java.util.concurrent.ConcurrentLinkedDeque<>();
 		Thread reader = new Thread(() -> {
 			try (BufferedReader br = new BufferedReader(
 					new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
 				String line;
 				while ((line = br.readLine()) != null) {
 					LOG.fine("[oct-server] " + line);
+					recentOutput.addLast(line);
+					while (recentOutput.size() > 50) {
+						recentOutput.pollFirst();
+					}
 					if (line.contains(READY_MARKER)) {
 						ready.countDown();
 					}
@@ -136,6 +146,13 @@ public final class OctTestServer {
 		}, "oct-test-server-stdout");
 		reader.setDaemon(true);
 		reader.start();
+
+		p.onExit().thenRun(() -> {
+			if (!shuttingDown) {
+				LOG.severe("OCT server process exited unexpectedly with code " + p.exitValue()
+						+ ". Last output:\n" + String.join("\n", recentOutput));
+			}
+		});
 
 		if (!ready.await(STARTUP_TIMEOUT_SEC, TimeUnit.SECONDS)) {
 			p.destroyForcibly();
@@ -282,6 +299,7 @@ public final class OctTestServer {
 		if (instance == null) {
 			return;
 		}
+		shuttingDown = true;
 		try {
 			instance.process.destroy();
 			if (!instance.process.waitFor(5, TimeUnit.SECONDS)) {

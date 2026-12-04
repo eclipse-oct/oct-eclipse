@@ -21,7 +21,7 @@ yet, so for now it's installed from a CI build artifact:
 2. Download the `oct-p2-repository` artifact and unzip it. Inside you'll find a
    single zip, e.g. `org.eclipse.oct.repository-1.0.0-<qualifier>.zip` — this
    is the p2 update site archive itself; **don't unzip this inner one**.
-3. In Eclipse: **Help → Install New Software… → Add… → Archive…**, and point
+3. In Eclipse: **Help -> Install New Software… -> Add… -> Archive…**, and point
    at that inner zip file directly.
 4. Select **Open Collaboration Tools** from the category list, finish the
    wizard, and restart Eclipse when prompted.
@@ -89,10 +89,10 @@ and the invariants behind the package layout.
 1. Open Eclipse with PDE installed.
 2. Import `org.eclipse.oct` (and `org.eclipse.oct.tests` if you want to run
    tests from the IDE) as existing Eclipse projects
-   (**File → Import → Existing Projects**).
+   (**File -> Import -> Existing Projects**).
 3. Set the active target platform to
    `org.eclipse.oct.target/org.eclipse.oct.target`
-   (**Preferences → Plug-in Development → Target Platform**).
+   (**Preferences -> Plug-in Development -> Target Platform**).
 4. The project should build cleanly.
 
 Also import the `org.eclipse.oct.binary.*` project for your platform — that's
@@ -118,7 +118,7 @@ mv packages/open-collaboration-service-process/bin/oct-service-process \
 #### Trying out a live session (`.launch` configs)
 
 [`org.eclipse.oct/.launch`](org.eclipse.oct/.launch) ships three
-**Run → Run Configurations…** entries for exercising a real multi-party
+**Run -> Run Configurations…** entries for exercising a real multi-party
 session without leaving the IDE, each launching a separate runtime Eclipse
 instance (and workspace) side by side:
 

@@ -164,7 +164,7 @@ jobs:
           #  - debug_logging: a fresh "Run workflow" dispatch with the
           #    checkbox ticked.
           #  - vars.OCT_TESTS_DEBUG_LOGGING: flip this repo/environment
-          #    variable (Settings → Secrets and variables → Actions →
+          #    variable (Settings -> Secrets and variables -> Actions →
           #    Variables) to "true" first, then "Re-run jobs" on the very run
           #    that needs debugging — vars are re-read on every run attempt,
           #    unlike the frozen event payload.

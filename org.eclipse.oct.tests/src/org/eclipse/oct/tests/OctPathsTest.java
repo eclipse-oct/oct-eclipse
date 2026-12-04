@@ -31,7 +31,7 @@ class OctPathsTest {
 	@DisplayName("normalize")
 	class Normalize {
 
-		@ParameterizedTest(name = "[{0}] → [{1}]")
+		@ParameterizedTest(name = "[{0}] -> [{1}]")
 		@CsvSource({
 				"test-oct/foo.txt, test-oct/foo.txt",
 				"/test-oct/foo.txt, test-oct/foo.txt",
@@ -63,7 +63,7 @@ class OctPathsTest {
 
 		private static final String PROJECT = "test-oct";
 
-		@ParameterizedTest(name = "[{0}] → [{1}]")
+		@ParameterizedTest(name = "[{0}] -> [{1}]")
 		@CsvSource({
 				// Protocol / VS Code awareness (shared root = project name)
 				"test-oct/foo.txt, foo.txt",
@@ -196,7 +196,7 @@ class OctPathsTest {
 	class Scenarios {
 
 		@Test
-		@DisplayName("Eclipse host opens a file → wire path matches VS Code awareness")
+		@DisplayName("Eclipse host opens a file -> wire path matches VS Code awareness")
 		void hostEditorPathMatchesVscodeAwareness() {
 			// IFile.getFullPath().toString() on the host
 			String eclipseFullPath = "/test-oct/src/A.java";
@@ -206,7 +206,7 @@ class OctPathsTest {
 		}
 
 		@Test
-		@DisplayName("Eclipse guest IFile in temp project → same wire path")
+		@DisplayName("Eclipse guest IFile in temp project -> same wire path")
 		void guestTempProjectRelativeIsProtocolPath() {
 			// getProjectRelativePath() inside test-oct-oct-<ts>
 			String guestProjectRelative = "test-oct/src/A.java";
