@@ -137,7 +137,7 @@ public class TestOCTMessageHandler extends OCTMessageHandler {
 	@Override
 	public CompletableFuture<Boolean> joinSessionRequest(User user) {
 		boolean accept = joinPolicy.apply(user);
-		LOG.info("joinSessionRequest from '" + (user != null ? user.name : "?") + "' → " + accept);
+		LOG.info("joinSessionRequest from '" + (user != null ? user.name : "?") + "' -> " + accept);
 		return CompletableFuture.completedFuture(accept);
 	}
 

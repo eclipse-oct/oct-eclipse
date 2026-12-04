@@ -49,15 +49,18 @@ public final class OctTestServer {
 
 	private static OctTestServer instance;
 	private static volatile String cachedNodeExecutable;
+	private static volatile boolean shuttingDown;
 
 	static {
 		applyLogLevelFromSystemProperty();
 	}
 
 	private final Process process;
+	private final java.util.Deque<String> recentOutput;
 
-	private OctTestServer(Process process) {
+	private OctTestServer(Process process, java.util.Deque<String> recentOutput) {
 		this.process = process;
+		this.recentOutput = recentOutput;
 	}
 
 	/**
@@ -120,12 +123,21 @@ public final class OctTestServer {
 		Process p = pb.start();
 
 		CountDownLatch ready = new CountDownLatch(1);
+		// Keep the tail of the server's console output so that, if the server dies
+		// mid-run, the reason is visible without having to re-run at FINE level.
+		// Otherwise the only symptom in the tests is the service process's opaque
+		// "TypeError: fetch failed" (= server unreachable).
+		java.util.Deque<String> recentOutput = new java.util.concurrent.ConcurrentLinkedDeque<>();
 		Thread reader = new Thread(() -> {
 			try (BufferedReader br = new BufferedReader(
 					new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
 				String line;
 				while ((line = br.readLine()) != null) {
 					LOG.fine("[oct-server] " + line);
+					recentOutput.addLast(line);
+					while (recentOutput.size() > 50) {
+						recentOutput.pollFirst();
+					}
 					if (line.contains(READY_MARKER)) {
 						ready.countDown();
 					}
@@ -137,13 +149,20 @@ public final class OctTestServer {
 		reader.setDaemon(true);
 		reader.start();
 
+		p.onExit().thenRun(() -> {
+			if (!shuttingDown) {
+				LOG.severe("OCT server process exited unexpectedly with code " + p.exitValue()
+						+ ". Last output:\n" + String.join("\n", recentOutput));
+			}
+		});
+
 		if (!ready.await(STARTUP_TIMEOUT_SEC, TimeUnit.SECONDS)) {
 			p.destroyForcibly();
 			throw new IllegalStateException(
 					"OCT server did not report '" + READY_MARKER + "' within " + STARTUP_TIMEOUT_SEC + "s");
 		}
 		LOG.info("OCT server is ready at " + URL);
-		return new OctTestServer(p);
+		return new OctTestServer(p, recentOutput);
 	}
 
 	private static Path resolveServerScript() {
@@ -282,6 +301,7 @@ public final class OctTestServer {
 		if (instance == null) {
 			return;
 		}
+		shuttingDown = true;
 		try {
 			instance.process.destroy();
 			if (!instance.process.waitFor(5, TimeUnit.SECONDS)) {
@@ -293,5 +313,33 @@ public final class OctTestServer {
 		} finally {
 			instance = null;
 		}
+	}
+
+	/**
+	 * One-line-per-fact snapshot of the server's state, for attaching to test
+	 * failures: whether the process is alive (or its exit code), whether it
+	 * answers HTTP on {@link #URL}, and the tail of its console output. The
+	 * service process only reports an unreachable server as "TypeError: fetch
+	 * failed", which says nothing about why.
+	 */
+	public static synchronized String diagnose() {
+		if (instance == null) {
+			return "OCT test server: not started (or already shut down)";
+		}
+		StringBuilder sb = new StringBuilder("OCT test server @ " + URL + ": ");
+		Process p = instance.process;
+		sb.append(p.isAlive() ? "process alive (pid " + p.pid() + ")" : "process EXITED with code " + p.exitValue());
+		try {
+			java.net.HttpURLConnection c = (java.net.HttpURLConnection) java.net.URI.create(URL + "/api/meta").toURL()
+					.openConnection();
+			c.setConnectTimeout(3_000);
+			c.setReadTimeout(3_000);
+			sb.append(", GET /api/meta -> HTTP ").append(c.getResponseCode());
+			c.disconnect();
+		} catch (IOException e) {
+			sb.append(", GET /api/meta failed: ").append(e);
+		}
+		sb.append("\nLast server output:\n").append(String.join("\n", instance.recentOutput));
+		return sb.toString();
 	}
 }

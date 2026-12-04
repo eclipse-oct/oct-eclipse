@@ -5,6 +5,7 @@
 package org.eclipse.oct.tests;
 
 import static org.eclipse.oct.tests.support.TestSync.awaitDocumentContent;
+import static org.eclipse.oct.tests.support.TestSync.awaitIncrementalUpdate;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -122,13 +123,11 @@ class AwarenessSmokeTest {
 		insert.text = " NEW";
 		guest.octService().updateDocument(path, new TextDocumentInsert[] { insert });
 
-		TestOCTMessageHandler.DocumentUpdateEvent received = host.firstDocumentUpdate().get(15, TimeUnit.SECONDS);
-		assertNotNull(received, "host must receive the guest's document update notification");
-		assertEquals(path, received.path());
-		assertNotNull(received.updates());
-		assertTrue(received.updates().length >= 1, "at least one insert was expected");
-		assertArrayEquals(new int[] { 5 }, new int[] { received.updates()[0].startOffset },
-				"start offset of first insert must be preserved on the wire");
+		// The host must see this as a delta, not as a whole-document reconcile. The
+		// literal offset is not asserted: the service process recomputes every edit
+		// as a diff instead of forwarding the offset sent above, and that diff is
+		// ambiguous here — see TestSync.awaitIncrementalUpdate.
+		awaitIncrementalUpdate(host, path, seedContent, "HELLO NEW WORLD!");
 	}
 
 	@Test

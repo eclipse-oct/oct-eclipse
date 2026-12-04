@@ -5,8 +5,7 @@
 package org.eclipse.oct.tests;
 
 import static org.eclipse.oct.tests.support.TestSync.awaitDocumentContent;
-import static org.eclipse.oct.tests.support.TestSync.awaitDocumentUpdate;
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.eclipse.oct.tests.support.TestSync.awaitIncrementalUpdate;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,7 +29,6 @@ import org.eclipse.oct.protocol.SessionData;
 import org.eclipse.oct.protocol.Workspace;
 import org.eclipse.oct.tests.support.EclipseTestProjects;
 import org.eclipse.oct.tests.support.OctTestServer;
-import org.eclipse.oct.tests.support.TestOCTMessageHandler;
 import org.eclipse.oct.tests.support.TestPeer;
 import org.eclipse.oct.util.OctPaths;
 import org.eclipse.swt.widgets.Display;
@@ -170,14 +168,12 @@ class EditorAdoptionTest {
 		// Before the adoption fix this timed out: with no DocumentSyncListener
 		// attached, the keystroke was never sent at all and the guest only ever
 		// saw this content if the host saved the file.
-		// Asserting on the offset, not just on eventual convergence: a whole-document
+		// Asserting on a delta, not just on eventual convergence: a whole-document
 		// reconcile would also converge the content, but would mean the delta path
-		// (and with it the offset translation) is not actually working.
-		TestOCTMessageHandler.DocumentUpdateEvent received = awaitDocumentUpdate(guest,
-				event -> event.updates() != null && event.updates().length > 0 && event.updates()[0].startOffset == 5);
-		assertNotNull(received, "guest must receive the adopted editor's live edit");
-		assertEquals(octPath, received.path(), "the real EditorManager-computed octPath must be used on the wire");
-		assertEquals(5, received.updates()[0].startOffset, "start offset must survive the wire unchanged");
+		// (and with it the offset translation) is not actually working. The literal
+		// offset is not asserted — the service process recomputes it, see
+		// TestSync.awaitIncrementalUpdate.
+		awaitIncrementalUpdate(guest, octPath, SEED_CONTENT, document.get());
 
 		awaitDocumentContent(guest, octPath, document.get());
 	}
