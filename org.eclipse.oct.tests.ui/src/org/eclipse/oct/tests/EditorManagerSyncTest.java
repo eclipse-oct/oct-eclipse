@@ -5,7 +5,6 @@
 package org.eclipse.oct.tests;
 
 import static org.eclipse.oct.tests.support.TestSync.awaitDocumentContent;
-import static org.eclipse.oct.tests.support.TestSync.awaitIncrementalUpdate;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.TimeUnit;
@@ -37,19 +36,19 @@ import org.junit.jupiter.api.TestInstance.Lifecycle;
 /**
  * End-to-end regression test for the real {@code EditorManager} wiring.
  *
- * <p>{@link AwarenessSmokeTest} and {@link HandshakeTest} drive
- * {@code octService()} RPCs directly and never touch {@code EditorManager},
- * {@code DocumentSyncListener}, or the seed-sync gating fixed in
- * {@code EditorManager.confirmSeedThenEnableUpdates} — so a regression there
- * (e.g. {@code sendUpdates} defaulting back to {@code true}, or the seed
- * confirmation loop never firing) would go completely unnoticed by them.
+ * <p>{@link DocumentProtocolSmokeTest} and {@link HandshakeTest} drive the
+ * document protocol without a workbench and never touch {@code EditorManager}
+ * or {@code TrackedEditor} — so a regression there (an editor that is never
+ * registered, or whose buffer changes are never reported) would go completely
+ * unnoticed by them.
  *
  * <p>This class opens a real {@link ITextEditor} on the host's shared file,
  * backed by the real PDE UI harness workbench (see {@code useUIHarness=true}
  * in {@code pom.xml}), so {@code IPartListener2.partOpened},
- * {@code DocumentSyncListener.documentChanged}, and the production
- * seed-confirmation flow all run for real — exactly like when a user opens a
- * file in the actual plugin — instead of being simulated via raw RPC calls.
+ * {@code VersionedDocument.documentChanged} and the inbound
+ * {@code document/applyEdit} dispatch through {@code UIThread} all run for
+ * real — exactly like when a user opens a file in the actual plugin —
+ * instead of being simulated via raw RPC calls.
  */
 @TestInstance(Lifecycle.PER_CLASS)
 class EditorManagerSyncTest {
@@ -83,20 +82,14 @@ class EditorManagerSyncTest {
 		guest.joinRoom(hostSession.roomId);
 		guest.awaitInit(30, TimeUnit.SECONDS);
 
-		// In the real plugin, guests get their own EditorManager too (see
-		// SessionService.sessionCreated(..., isHost=false)), and its
-		// partOpened()/openDocument() call is what makes the *guest's own*
-		// service-process instance lazily create the YjsNormalizedTextDocument
-		// wrapper that pushes awareness/updateDocument notifications to it (see
-		// CollaborationInstance.getNormalizedDocument in
-		// open-collaboration-service-process). Since TestPeer deliberately skips
-		// wiring a guest-side EditorManager/CollaborationInstance for this suite
-		// (see its class doc), simulate that same registration directly — without
-		// it, the guest can still *pull* content via getDocumentContent (as
-		// openingHostEditorSeedsSharedDocument does below) but would never
-		// receive a single awareness/updateDocument push, hanging
-		// firstDocumentUpdate() forever regardless of what the host sends.
-		guest.octService().openDocument("text", octPath, "");
+		// In the real plugin a guest gets its own EditorManager too (see
+		// SessionService.sessionCreated(..., isHost=false)), and the document/open
+		// its partOpened() sends is what makes the guest's service process start
+		// pushing document/applyEdit to it. TestPeer deliberately wires no
+		// guest-side EditorManager/CollaborationInstance (see its class doc), so
+		// the guest runs the same production VersionedDocument stack over a plain
+		// buffer instead — without this, nothing would ever reach the guest.
+		guest.documents().open(octPath, "");
 	}
 
 	@AfterEach
@@ -117,7 +110,7 @@ class EditorManagerSyncTest {
 		openHostEditor();
 
 		// Both peers' Yjs replicas must converge on the real file content that
-		// EditorManager.partOpened() read off disk and sent via openDocument() —
+		// EditorManager.partOpened() read off disk and sent via document/open —
 		// not an empty document (see the bug this guarded against: a document
 		// provider that hadn't finished loading yet).
 		awaitDocumentContent(guest, octPath, SEED_CONTENT);
@@ -125,33 +118,26 @@ class EditorManagerSyncTest {
 	}
 
 	@Test
-	@DisplayName("typing into the host's real editor immediately after opening still reaches the guest with the "
-			+ "correct offset (EditorManager seed-sync gating regression test)")
-	void hostEditorEditsPropagateToGuestWithCorrectOffset() throws Exception {
+	@DisplayName("typing into the host's real editor immediately after opening reaches the guest")
+	void hostEditorEditsPropagateToGuest() throws Exception {
 		openHostEditor();
 
-		// Exercises EditorManager.confirmSeedThenEnableUpdates end-to-end:
-		// DocumentSyncListener must not drop or corrupt this edit even though we
-		// deliberately type immediately, without waiting for the seed to confirm.
-		// Before the DocumentSyncListener queue-and-flush fix, an edit landing in
-		// this window was silently swallowed (sendUpdates was still false, so
-		// documentChanged() just returned) — this test would then time out
-		// waiting for a matching update. Here the *real* EditorManager is
-		// responsible for gating/queueing, not test code calling
-		// awaitDocumentContent first.
+		// Deliberately typed immediately, without waiting for anything to settle:
+		// the version counter is what resolves this now, so an edit landing in
+		// this window must simply be reported at the next version rather than be
+		// dropped or reordered. (Before the versioned protocol this window was
+		// guarded by a seed-confirmation gate, whose failure mode was to swallow
+		// exactly this keystroke — see the superseded ADR-0002.)
 		IDocument document = editHostDocument(5, 0, " NEW");
 
-		// Look for the edit specifically, not just the first update the guest ever
-		// receives: because establishSession() makes the guest watch octPath
-		// upfront, it also observes the *content seed* (offset 0) that partOpened()
-		// sends before this edit — firstDocumentUpdate() would spuriously match that
-		// instead of the edit under test. The literal offset is not asserted: the
-		// service process recomputes it, see TestSync.awaitIncrementalUpdate.
-		awaitIncrementalUpdate(guest, octPath, SEED_CONTENT, document.get());
+		// The guest's own buffer, moved by a real inbound document/applyEdit
+		// through production VersionedDocument code — not a notification payload.
+		guest.documents().awaitText(octPath, document.get());
 
-		// Cross-check the guest's own replica actually converged on the edited
-		// text, not just that a (possibly stale/corrupted) notification arrived.
+		// Cross-check the service process's view of the shared document too.
 		awaitDocumentContent(guest, octPath, document.get());
+		assertTrue(guest.getBuffers().isEmpty(),
+				"the guest needed buffer recovery, so the client broke a protocol rule");
 	}
 
 	// ---------------------------------------------------------------

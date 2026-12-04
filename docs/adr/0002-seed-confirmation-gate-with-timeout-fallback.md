@@ -1,8 +1,16 @@
 ---
-status: accepted
+status: superseded by ADR-0004
 ---
 
 # ADR-0002: Gate outgoing edits on seed confirmation, with a timeout fallback
+
+> **Superseded by [ADR-0004](0004-client-owned-document-versions.md).** Its own
+> revisit clause (last bullet below) fired: the versioned `document/*` protocol
+> of `service-process-v0.4.0` does reject an edit that no longer fits instead of
+> clamping it, so there is nothing left for this gate to protect. The gate, its
+> timeout fallback and the pending-edit queue were removed with
+> `DocumentSyncListener` and `DocumentSeedGate`; this file is kept for the
+> reasoning behind the heuristics that preceded the version counter.
 
 ## Context
 

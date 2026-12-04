@@ -9,24 +9,21 @@ import java.util.logging.Logger;
 import org.eclipse.jface.text.ITextSelection;
 import org.eclipse.jface.viewers.ISelectionChangedListener;
 import org.eclipse.jface.viewers.SelectionChangedEvent;
-import org.eclipse.oct.internal.rpc.OCTService;
 import org.eclipse.oct.protocol.ClientTextSelection;
 
 /**
- * Listens for caret / selection changes and emits updateTextSelection RPC
- * calls.
+ * Listens for caret / selection changes and reports them via
+ * {@code document/didChangeSelection}.
  */
 public class SelectionSyncListener implements ISelectionChangedListener {
 
 	private static final Logger LOG = Logger.getLogger(SelectionSyncListener.class.getName());
 
-	private final String octPath;
-	private final OCTService remoteService;
+	private final VersionedDocument versionedDocument;
 	private final String selfPeerId;
 
-	public SelectionSyncListener(String octPath, OCTService remoteService, String selfPeerId) {
-		this.octPath = octPath;
-		this.remoteService = remoteService;
+	public SelectionSyncListener(VersionedDocument versionedDocument, String selfPeerId) {
+		this.versionedDocument = versionedDocument;
 		this.selfPeerId = selfPeerId;
 	}
 
@@ -42,9 +39,9 @@ public class SelectionSyncListener implements ISelectionChangedListener {
 
 		ClientTextSelection selection = new ClientTextSelection(selfPeerId, start, end, isReversed);
 		try {
-			remoteService.updateTextSelection(octPath, new ClientTextSelection[] { selection });
+			versionedDocument.sendSelection(new ClientTextSelection[] { selection });
 		} catch (Exception e) {
-			LOG.warning("Failed to send text selection for " + octPath + ": " + e.getMessage());
+			LOG.warning("Failed to send text selection for " + versionedDocument.path() + ": " + e.getMessage());
 		}
 	}
 }

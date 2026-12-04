@@ -30,6 +30,7 @@
         <module>org.eclipse.oct.binary.win32.x86_64</module>
         <module>org.eclipse.oct.binary.macosx.aarch64</module>
         <module>org.eclipse.oct.tests</module>
+        <module>org.eclipse.oct.tests.ui</module>
         <module>org.eclipse.oct.feature</module>
         <module>org.eclipse.oct.repository</module>
     </modules>

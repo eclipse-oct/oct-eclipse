@@ -18,7 +18,7 @@ import org.eclipse.core.runtime.Path;
  * <p>The wire/Yjs key is always {@code sharedRoot/relative/path} — no leading
  * slash, no Eclipse temp-project prefix. That is what VS Code's
  * {@code CollaborationUri.getProtocolPath} emits and what
- * {@code awareness/openDocument} / {@code awareness/updateDocument} carry.
+ * {@code document/open} / {@code document/didChange} carry.
  *
  * <pre>
  * Host Eclipse IFile          /test-oct/src/A.java

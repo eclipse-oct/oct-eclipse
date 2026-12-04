@@ -82,9 +82,10 @@ Option 2, in two halves:
   `sessionClosed` schedules its guest-project deletion as a `WorkspaceJob`
   straight off the reader thread — hopping onto the UI thread first bought
   nothing and only tied the cleanup to a display that is already gone.
-- **The ban is scoped to the plugin bundle.** `org.eclipse.oct.tests` may use
-  `Display.getDefault()`: the PDE UI harness guarantees a live display, so it
-  returns that one instead of creating a new one.
+- **The ban is scoped to the plugin bundle.** `org.eclipse.oct.tests.ui` may
+  use `Display.getDefault()`: the PDE UI harness guarantees a live display, so
+  it returns that one instead of creating a new one. `org.eclipse.oct.tests`
+  has no display at all — it never boots OSGi, let alone a workbench.
 - **Neither half is enforced mechanically.** Both the `Display.getDefault()`
   ban and the publication discipline remain review-time judgment calls — the
   same gap [ADR-0002](0002-seed-confirmation-gate-with-timeout-fallback.md)

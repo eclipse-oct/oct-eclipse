@@ -60,10 +60,10 @@ oct-eclipse/
     src/                            Java sources
       org/eclipse/oct/
         protocol/     POJOs (Workspace, SessionData, Peer, FileContent, …)
-        editor/       EditorManager, DocumentSyncListener, PeerAnnotation, drawing strategies
+        editor/       EditorManager, VersionedDocument, DocumentRegistry, PeerAnnotation, drawing strategies
         ui/           SessionView, StatusBarContribution, command handlers
         prefs/        OCTSettings, OCTPreferencePage
-        util/         EventEmitter, OctPaths
+        util/         EventEmitter, OctPaths, LineEndings, UIThread
         internal/
           rpc/        ServiceProcess, adapters, OCTService, FileSystemService, handlers
           fs/         OctFileSystem (EFS guest), WorkspaceFileSystemService (host)
@@ -75,7 +75,8 @@ oct-eclipse/
   org.eclipse.oct.binary.linux.x86_64/     One fragment per platform, each carrying only
   org.eclipse.oct.binary.win32.x86_64/     that platform's oct-bin/oct-service-process-*
   org.eclipse.oct.binary.macosx.aarch64/   (staged by the build, don't hand-edit)
-  org.eclipse.oct.tests/            Integration test fragment (Tycho eclipse-test-plugin)
+  org.eclipse.oct.tests/            Headless conformance tests (eclipse-plugin, plain surefire, no OSGi)
+  org.eclipse.oct.tests.ui/         Integration test fragment (Tycho eclipse-test-plugin)
   org.eclipse.oct.feature/          Eclipse feature
   org.eclipse.oct.repository/       p2 update site (category.xml)
   org.eclipse.oct.target/           Target platform (Eclipse 2026-03)
@@ -87,8 +88,8 @@ and the invariants behind the package layout.
 ### Building and running from Eclipse (PDE)
 
 1. Open Eclipse with PDE installed.
-2. Import `org.eclipse.oct` (and `org.eclipse.oct.tests` if you want to run
-   tests from the IDE) as existing Eclipse projects
+2. Import `org.eclipse.oct` (and `org.eclipse.oct.tests` / `org.eclipse.oct.tests.ui`
+   if you want to run tests from the IDE) as existing Eclipse projects
    (**File -> Import -> Existing Projects**).
 3. Set the active target platform to
    `org.eclipse.oct.target/org.eclipse.oct.target`
@@ -166,7 +167,7 @@ above point at.
 
 [`.launch/oct-eclipse.launch`](.launch/oct-eclipse.launch) runs the same
 `mvn clean verify` via m2e's **embedded** Maven runtime, inside Eclipse's own
-JVM. Like the `OCT Tests.launch` case below, that JVM does not inherit the
+JVM. Like the `OCT Tests UI.launch` case below, that JVM does not inherit the
 `PATH` your shell builds up from `.zshrc`/`.zprofile` (nvm, volta, fnm,
 Homebrew, ...) when Eclipse itself was started from the Dock/Finder/Spotlight
 — so the antrun step that shells out to `npm install` /
@@ -181,20 +182,28 @@ One-time setup before running single-module commands below:
 mvn install -DskipTests
 ```
 
-### Running the integration tests
+### Running the tests
 
-The [`org.eclipse.oct.tests`](org.eclipse.oct.tests) fragment contains JUnit
-integration tests that spin up the real Node.js OCT server plus the native
-`oct-service-process` executable and drive the plugin's real internal classes
-to verify the host/guest handshake and file-system path conversion against the
-open-collaboration-tools protocol.
+Two modules, split by whether a test needs a real workbench:
+
+- [`org.eclipse.oct.tests`](org.eclipse.oct.tests) — headless conformance tests
+  for classes kept deliberately workbench-free (e.g. `VersionedDocument`). A
+  fragment of `org.eclipse.oct` for dependency resolution, but run via plain
+  `maven-surefire-plugin` on the default `test` phase: no OSGi, no workbench.
+- [`org.eclipse.oct.tests.ui`](org.eclipse.oct.tests.ui) — JUnit integration
+  tests that spin up the real Node.js OCT server plus the native
+  `oct-service-process` executable and drive the plugin's real internal
+  classes to verify the host/guest handshake and file-system path conversion
+  against the open-collaboration-tools protocol. Needs a workbench because
+  `org.eclipse.oct`'s own Activator does, not because the tests themselves do.
 
 ```bash
 # Run the entire suite (built and executed as part of `mvn verify`):
 mvn clean verify
 
 # Or, once `mvn install -DskipTests` has run at least once, a single class:
-mvn -pl org.eclipse.oct.tests -am -Dtycho.mode=maven integration-test -Dtest=<ClassName>
+mvn -pl org.eclipse.oct.tests test -Dtest=<ClassName>
+mvn -pl org.eclipse.oct.tests.ui -am -Dtycho.mode=maven integration-test -Dtest=<ClassName>
 ```
 
 Prerequisites for the tests: Node.js 20+ available on `PATH`, a checkout of

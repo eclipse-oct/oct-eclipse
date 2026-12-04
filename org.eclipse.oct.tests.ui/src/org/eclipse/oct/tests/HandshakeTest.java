@@ -32,6 +32,7 @@ import org.eclipse.oct.protocol.Workspace;
 import org.eclipse.oct.tests.support.EclipseTestProjects;
 import org.eclipse.oct.tests.support.OctTestServer;
 import org.eclipse.oct.tests.support.TestPeer;
+import org.eclipse.oct.tests.support.TestSync;
 import org.eclipse.oct.util.OctPaths;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.ui.IEditorPart;
@@ -205,11 +206,20 @@ class HandshakeTest {
 		// what closes the peer-disconnect-annotation-cleanup exec plan: a real
 		// wire-delivered peerLeft must sweep the departed peer's PeerAnnotations,
 		// not just its entry in EditorManager.peerDocumentPaths.
-		guest.octService().updateTextSelection(octPath,
+		//
+		// Selections carry the version of the buffer their offsets address, and
+		// the service process holds one back until its mirror of that buffer has
+		// caught up — so the guest has to actually hold the document before it
+		// can report a selection in it.
+		guest.documents().open(octPath, "");
+		guest.documents().awaitText(octPath, "line one\nline two\n");
+		guest.documents().sendSelection(octPath,
 				new ClientTextSelection[] { new ClientTextSelection("self", 2, 6, false) });
 		host.firstTextSelection().get(15, TimeUnit.SECONDS);
-		pumpUiEvents();
-		List<PeerAnnotation> beforeLeave = peerAnnotations(hostEditor);
+		// Poll rather than pump once: the notification completing that future and
+		// the EditorManager posting its render onto the UI thread are two steps on
+		// the reader thread, so a single pump can run before the work is queued.
+		List<PeerAnnotation> beforeLeave = awaitPeerAnnotations(hostEditor);
 		assertFalse(beforeLeave.isEmpty(), "host must render the guest's selection before it disconnects");
 		assertTrue(beforeLeave.stream().allMatch(a -> guestPeerId.equals(a.getPeerId())));
 
@@ -236,6 +246,20 @@ class HandshakeTest {
 		List<PeerAnnotation> afterLeave = peerAnnotations(hostEditor);
 		assertTrue(afterLeave.isEmpty(),
 				"the departed guest's annotations must be swept from the host's editor, found: " + afterLeave);
+	}
+
+	/** Waits for the host to render at least one peer annotation, pumping the UI meanwhile. */
+	private static List<PeerAnnotation> awaitPeerAnnotations(ITextEditor editor) {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+		List<PeerAnnotation> annotations = List.of();
+		while (System.nanoTime() < deadline) {
+			annotations = peerAnnotations(editor);
+			if (!annotations.isEmpty()) {
+				return annotations;
+			}
+			TestSync.pumpAndSleep(50);
+		}
+		return annotations;
 	}
 
 	private static String awaitSelfPeerId(TestPeer peer) throws Exception {

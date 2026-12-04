@@ -22,7 +22,7 @@
          wrong installation by any route other than a normal feature install
          would otherwise attach and hand out a foreign-platform binary, which
          dies instantly and silently. The header is NOT why the test runtime
-         cannot request this fragment - see org.eclipse.oct.tests/pom.xml for
+         cannot request this fragment - see org.eclipse.oct.tests.ui/pom.xml for
          that (verified 2026-10-02: removing it changed nothing). -->
 
     <name>Eclipse OCT Service Process (linux x86_64)</name>

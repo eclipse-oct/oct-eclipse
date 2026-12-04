@@ -5,7 +5,6 @@
 package org.eclipse.oct.tests;
 
 import static org.eclipse.oct.tests.support.TestSync.awaitDocumentContent;
-import static org.eclipse.oct.tests.support.TestSync.awaitIncrementalUpdate;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,9 +54,9 @@ import org.junit.jupiter.api.TestInstance.Lifecycle;
  * established, so it only ever exercises {@code IPartListener2.partOpened}.
  * That listener never fires for a tab that was already open, and
  * {@code partActivated} bails when no {@code EditorState} exists yet — so such
- * a file used to get no {@code DocumentSyncListener}, no
+ * a file used to get no {@code VersionedDocument}, no
  * {@code SelectionSyncListener}, no peer annotation model, and no
- * {@code awareness/openDocument} seed for the entire session. The visible
+ * {@code document/open} for the entire session. The visible
  * symptoms were: peer cursors never appeared, local typing was never
  * broadcast, incoming peer edits were dropped, and the file only ever
  * converged when somebody saved (which travels the unrelated
@@ -110,32 +109,19 @@ class EditorAdoptionTest {
 		guest.joinRoom(hostSession.roomId);
 		guest.awaitInit(30, TimeUnit.SECONDS);
 
-		// Same as EditorManagerSyncTest: TestPeer deliberately wires no guest-side
-		// EditorManager, so register the guest's interest in these paths by hand or
-		// its service process never creates the wrapper that pushes
-		// awareness/updateDocument notifications to it.
+		// Same as EditorManagerSyncTest: TestPeer wires no guest-side
+		// EditorManager, so the guest runs the production VersionedDocument stack
+		// over plain buffers instead — without it nothing reaches the guest.
 		//
-		// unopened.txt is genuinely unshared at this point, so "" is accurate here.
-		guest.octService().openDocument("text", unopenedOctPath, "");
-
-		// octPath needs more care. Unlike EditorManagerSyncTest — where the host's
-		// editor opens *after* this point, so the shared doc is still empty — the
-		// host here already seeded octPath during createRoom(). Upstream
-		// YjsNormalizedTextDocument.attachLocalDocument compares what we declare
-		// against the local *replica* of the shared Y.Text, and a freshly joined
-		// guest's replica is still empty for a beat. Declaring the real content
-		// against an empty replica marks it diverged, and a diverged document
-		// answers every subsequent change with a whole-document reconcile rather
-		// than a delta — so the offsets asserted below would never reach the wire.
-		//
-		// Declare once to register interest, wait for the replica to actually carry
-		// the host's seed (getDocumentContent returns the Y.Text once the path is
-		// registered, so this really does wait for Yjs sync rather than falling back
-		// to a host file read), then declare again so attachLocalDocument compares
-		// against the settled content and clears the diverged flag.
-		guest.octService().openDocument("text", octPath, SEED_CONTENT);
-		awaitDocumentContent(guest, octPath, SEED_CONTENT);
-		guest.octService().openDocument("text", octPath, SEED_CONTENT);
+		// Both paths open empty and converge from the host. Under the old
+		// protocol octPath needed an open -> await -> open-again dance here,
+		// because declaring content against a replica that had not caught up yet
+		// marked the document diverged for the rest of the session. A version
+		// counter replaces that guesswork: the guest declares version 0 of an
+		// empty buffer, and the host's content arrives as a normal applyEdit.
+		guest.documents().open(unopenedOctPath, "");
+		guest.documents().open(octPath, "");
+		guest.documents().awaitText(octPath, SEED_CONTENT);
 	}
 
 	@AfterEach
@@ -161,21 +147,18 @@ class EditorAdoptionTest {
 	}
 
 	@Test
-	@DisplayName("typing in an adopted editor reaches the guest live, with the correct offset")
+	@DisplayName("typing in an adopted editor reaches the guest live")
 	void adoptedEditorEditsPropagateToGuest() throws Exception {
 		IDocument document = editHostDocument(5, 0, " NEW");
 
-		// Before the adoption fix this timed out: with no DocumentSyncListener
-		// attached, the keystroke was never sent at all and the guest only ever
-		// saw this content if the host saved the file.
-		// Asserting on a delta, not just on eventual convergence: a whole-document
-		// reconcile would also converge the content, but would mean the delta path
-		// (and with it the offset translation) is not actually working. The literal
-		// offset is not asserted — the service process recomputes it, see
-		// TestSync.awaitIncrementalUpdate.
-		awaitIncrementalUpdate(guest, octPath, SEED_CONTENT, document.get());
+		// Before the adoption fix this timed out: the already-open tab got no
+		// listener at all, so the keystroke was never sent and the guest only
+		// ever saw this content if the host saved the file.
+		guest.documents().awaitText(octPath, document.get());
 
 		awaitDocumentContent(guest, octPath, document.get());
+		assertTrue(guest.getBuffers().isEmpty(),
+				"the guest needed buffer recovery, so the client broke a protocol rule");
 	}
 
 	/**

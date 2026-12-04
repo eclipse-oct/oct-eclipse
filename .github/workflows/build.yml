@@ -40,7 +40,7 @@ concurrency:
 # place it is written; a manual run can override it via the oct_ref input
 # (absent on push/PR, where it evaluates to null and falls through).
 env:
-  OCT_REF: ${{ github.event.inputs.oct_ref || 'v0.3.1' }}
+  OCT_REF: ${{ github.event.inputs.oct_ref || 'service-process-v0.4.0' }}
 
 jobs:
   # The oct-service-process executable is a Node single-executable bundle, so it
@@ -177,7 +177,7 @@ jobs:
           #  - debug_logging: a fresh "Run workflow" dispatch with the
           #    checkbox ticked.
           #  - vars.OCT_TESTS_DEBUG_LOGGING: flip this repo/environment
-          #    variable (Settings -> Secrets and variables -> Actions →
+          #    variable (Settings -> Secrets and variables -> Actions ->
           #    Variables) to "true" first, then "Re-run jobs" on the very run
           #    that needs debugging — vars are re-read on every run attempt,
           #    unlike the frozen event payload.
@@ -211,5 +211,6 @@ jobs:
           name: test-output
           path: |
             oct-eclipse/org.eclipse.oct.tests/target/surefire-reports/**
-            oct-eclipse/org.eclipse.oct.tests/target/work/data/.metadata/.log
+            oct-eclipse/org.eclipse.oct.tests.ui/target/surefire-reports/**
+            oct-eclipse/org.eclipse.oct.tests.ui/target/work/data/.metadata/.log
           if-no-files-found: ignore

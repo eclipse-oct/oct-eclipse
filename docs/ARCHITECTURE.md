@@ -10,24 +10,25 @@ the native OCT service, and the invariants that hold across both.
 | `org.eclipse.oct.target` | `eclipse-target-definition` | Pins the target platform (Eclipse 2026-03; third-party jars come from the same release repo, not Orbit). Every other module resolves against it. |
 | `org.eclipse.oct` | `eclipse-plugin` | The plugin itself — all Java sources and third-party `lib/` jars. Carries no native executable. |
 | `org.eclipse.oct.binary.*` | `eclipse-plugin` | One fragment of `org.eclipse.oct` per platform (`linux.x86_64`, `win32.x86_64`, `macosx.aarch64`), each carrying only that platform's `oct-bin/oct-service-process-<platform>`. |
-| `org.eclipse.oct.tests` | `eclipse-test-plugin` | JUnit 5 integration tests, run as an Eclipse test fragment against `org.eclipse.oct`. |
+| `org.eclipse.oct.tests` | `eclipse-plugin` | Headless JUnit conformance tests for classes kept deliberately workbench-free (e.g. `VersionedDocument`). A fragment of `org.eclipse.oct`, like `.tests.ui` below, for dependency resolution — but run via plain `maven-surefire-plugin` on the default `test` phase, never `tycho-surefire-plugin`: no OSGi boot, no workbench. |
+| `org.eclipse.oct.tests.ui` | `eclipse-test-plugin` | JUnit integration tests, run as an Eclipse test fragment against `org.eclipse.oct`. Needs a workbench because `org.eclipse.oct`'s own `AbstractUIPlugin` Activator does, not because the tests themselves touch SWT. |
 | `org.eclipse.oct.feature` | `eclipse-feature` | Packages `org.eclipse.oct` as an installable Eclipse feature. |
 | `org.eclipse.oct.repository` | `eclipse-repository` | Produces the p2 update site from the feature. |
 
-Build order follows this table top to bottom; `org.eclipse.oct.tests` and
-`org.eclipse.oct.feature` both depend on `org.eclipse.oct` being built (or, for
-a single-module run, `install`ed) first — see the single-test command in
-[AGENTS.md](../AGENTS.md).
+Build order follows this table top to bottom; `org.eclipse.oct.tests`,
+`org.eclipse.oct.tests.ui` and `org.eclipse.oct.feature` all depend on
+`org.eclipse.oct` being built (or, for a single-module run, `install`ed) first
+— see the single-test commands in [AGENTS.md](../AGENTS.md).
 
 ## Package layout inside `org.eclipse.oct/src`
 
 ```
 org/eclipse/oct/
   protocol/     POJOs mirroring the OCT wire protocol (Workspace, SessionData, Peer, FileContent, …)
-  editor/       EditorManager, DocumentSyncListener, SelectionSyncListener, PeerAnnotation, drawing strategies
+  editor/       EditorManager, VersionedDocument, DocumentRegistry, SelectionSyncListener, PeerAnnotation, drawing strategies
   ui/           SessionView, StatusBarContribution, command handlers (org/eclipse/oct/ui/commands)
   prefs/        OCTSettings, OCTPreferencePage, OCTPreferenceInitializer
-  util/         EventEmitter, OctPaths (path conversion between Eclipse and OCT protocol shapes)
+  util/         EventEmitter, OctPaths (path conversion between Eclipse and OCT protocol shapes), LineEndings, UIThread
   internal/
     rpc/        ServiceProcess (native process lifecycle), adapters, OCTService, FileSystemService, message handlers
     fs/         OctFileSystem (EFS guest side), WorkspaceFileSystemService (host side), WorkspaceChangeListener
@@ -97,6 +98,26 @@ for the full message-level trigger/handler table and the save-path edge cases.
   thread — and state shared across those threads is `volatile` or a concurrent
   collection. A review-time convention, not a mechanically enforced one — see
   [ADR-0003](adr/0003-ui-thread-dispatch.md).
+- **A document's version is owned by this client, and an edit that no longer
+  fits is rejected, not clamped.** `VersionedDocument` moves the counter by
+  exactly one per reported buffer change and answers an inbound
+  `document/applyEdit` with `outdated`/`notOpen` rather than applying whatever
+  still fits; the service process then recovers through `document/getBuffer`.
+  It and `DocumentRegistry` depend on `IDocument` and a sender interface only
+  — deliberately workbench-free, which is what makes the conformance rules
+  testable headlessly — and are not internally thread-safe: every caller must
+  already be on the thread that mutates the buffer. See
+  [ADR-0004](adr/0004-client-owned-document-versions.md).
+- **Line endings are declared once and never touched again.** `document/open`
+  carries the buffer's own delimiter as `eol`; the service process normalizes
+  what we report and converts what it sends back, so everything in between
+  stays delimiter-transparent — offsets count a `\r\n` as two UTF-16 units,
+  text goes out and comes in raw, and two peers on the same CRLF file
+  legitimately hold different strings. The only code allowed to reason about
+  delimiters is `util/LineEndings`, used where a file's bytes are compared
+  against a buffer. Normalizing anywhere else silently rewrites a CRLF file to
+  LF and reports that to every peer as a real edit — see
+  [sync-and-save-lifecycle.md](../org.eclipse.oct/docs/sync-and-save-lifecycle.md).
 - **`lib/` and the fragments' `oct-bin/` are build outputs, not source.** Both
   are regenerated by the Tycho build (`lib/` from the `pom.xml`-declared
   msgpack dependencies, `oct-bin/` from the sibling checkout or from
