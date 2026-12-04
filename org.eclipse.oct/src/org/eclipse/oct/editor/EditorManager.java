@@ -4,6 +4,7 @@
  */
 package org.eclipse.oct.editor;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -19,17 +20,16 @@ import org.eclipse.core.resources.IProject;
 import org.eclipse.core.runtime.CoreException;
 import org.eclipse.core.runtime.NullProgressMonitor;
 import org.eclipse.core.runtime.Path;
-import org.eclipse.jface.text.BadLocationException;
-import org.eclipse.jface.text.DocumentRewriteSession;
-import org.eclipse.jface.text.DocumentRewriteSessionType;
 import org.eclipse.jface.text.IDocument;
-import org.eclipse.jface.text.IDocumentExtension4;
 import org.eclipse.jface.text.ITextSelection;
 import org.eclipse.jface.text.source.ISourceViewer;
 import org.eclipse.oct.internal.fs.OctFileStore;
 import org.eclipse.oct.internal.rpc.OCTService;
+import org.eclipse.oct.protocol.ApplyEditParams;
+import org.eclipse.oct.protocol.ApplyEditResult;
 import org.eclipse.oct.protocol.ClientTextSelection;
-import org.eclipse.oct.protocol.TextDocumentInsert;
+import org.eclipse.oct.protocol.DocumentBuffer;
+import org.eclipse.oct.protocol.GetBufferParams;
 import org.eclipse.oct.ui.PeerColors;
 import org.eclipse.oct.util.EventEmitter;
 import org.eclipse.oct.util.OctPaths;
@@ -51,25 +51,25 @@ import org.eclipse.ui.texteditor.ITextEditor;
 
 /**
  * Tracks open editors and syncs their documents and selections with peers.
- * Per-editor wiring lives in {@link TrackedEditor}, peer cursor/selection
+ * Per-editor wiring lives in {@link TrackedEditor}, versioned document sync in
+ * {@link DocumentRegistry}/{@link VersionedDocument}, peer cursor/selection
  * drawing in {@link PeerAnnotationRenderer}; this class owns the path->editor
- * map, the seed gate and follow-mode.
+ * map and follow-mode.
  */
 public class EditorManager implements IPartListener2 {
 
 	private static final Logger LOG = Logger.getLogger(EditorManager.class.getName());
 
-	private final OCTService remoteService;
 	private final IProject project;
 	private final PeerAnnotationRenderer annotations;
-	private final DocumentSeedGate seedGate;
+	private final DocumentRegistry documentRegistry;
 
 	/**
-	 * Per editor-path state. Concurrent because {@link DocumentSeedGate} polls
-	 * {@link #findEditorState} from a background thread while the UI thread
-	 * mutates the map in {@link #registerEditor}/{@link #unregisterEditor} — a racy
-	 * {@code null} there used to leave {@code DocumentSyncListener.pending}
-	 * permanently unflushed (edits only ever reaching peers via a later save).
+	 * Per editor-path state. Concurrent because {@link #saveIfOpen}'s initial
+	 * {@link #findEditorState} check runs on the {@code supplyAsync} pool thread
+	 * {@code FileSystemMessageHandler.writeFile} hops onto, while the UI thread
+	 * mutates the map in {@link #registerEditor}/{@link #unregisterEditor} — a
+	 * racy {@code null} there would wrongly report an open editor as unhandled.
 	 */
 	private final Map<String, TrackedEditor> editorStates = new ConcurrentHashMap<>();
 
@@ -96,10 +96,9 @@ public class EditorManager implements IPartListener2 {
 	private boolean isHost;
 
 	public EditorManager(OCTService remoteService, IProject project, boolean isHost, PeerColors peerColors) {
-		this.remoteService = remoteService;
 		this.project = project;
 		this.annotations = new PeerAnnotationRenderer(peerColors);
-		this.seedGate = new DocumentSeedGate(remoteService, this::findEditorState);
+		this.documentRegistry = new DocumentRegistry(new OCTDocumentSender(remoteService));
 		this.isHost = isHost;
 		registerPartListener();
 	}
@@ -132,10 +131,10 @@ public class EditorManager implements IPartListener2 {
 	 * tab fires {@code partActivated}, which bails when there is no
 	 * {@link TrackedEditor} yet. Without this sweep a file the user had open before
 	 * hosting/joining stays completely unsynced for the whole session: no
-	 * {@link DocumentSyncListener}, no {@link SelectionSyncListener}, no peer
-	 * annotations, and no {@code awareness/openDocument} seed — so peer cursors
-	 * never appear, local typing is never broadcast, incoming edits are dropped by
-	 * {@link #updateDocument}, and content only ever converges via a save.
+	 * {@link VersionedDocument}, no {@link SelectionSyncListener}, no peer
+	 * annotations, and no {@code document/open} — so peer cursors never appear,
+	 * local typing is never broadcast, an inbound {@code document/applyEdit}
+	 * for it answers {@code notOpen}, and content only ever converges via a save.
 	 *
 	 * <p>
 	 * Mirrors the reference clients: VS Code's
@@ -187,6 +186,7 @@ public class EditorManager implements IPartListener2 {
 			// ignore files from other projects
 			return;
 		}
+		fillFromDiskIfEmpty(textEditor, file);
 		String octPath = octPath(file);
 		boolean firstRegistration = registerEditor(octPath, textEditor);
 		if (!firstRegistration) {
@@ -200,7 +200,30 @@ public class EditorManager implements IPartListener2 {
 		// never learns we opened this document until we happen to move the caret,
 		// mirroring VS Code's onDidChangeActiveTextEditor handling (see partActivated).
 		sendCurrentSelection(octPath, textEditor);
-		seedGate.seedFromEditor(octPath, textEditor, file);
+	}
+
+	/**
+	 * Defends against the document provider not having finished loading yet
+	 * (e.g. when the part was just force-opened for a guest): {@code
+	 * document/open} seeds with whatever {@link IDocument#get()} returns at that
+	 * instant, so an empty provider would seed an empty document even though the
+	 * file has real content. Reads the resource directly and fills the document
+	 * before anything starts listening to it (no {@link TrackedEditor} exists
+	 * for this path yet), so this never reports as an edit.
+	 */
+	private void fillFromDiskIfEmpty(ITextEditor textEditor, IFile file) {
+		IDocument document = textEditor.getDocumentProvider().getDocument(textEditor.getEditorInput());
+		if (document == null || !document.get().isEmpty()) {
+			return;
+		}
+		try (InputStream is = file.getContents()) {
+			String diskText = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+			if (!diskText.isEmpty()) {
+				document.set(diskText);
+			}
+		} catch (Exception e) {
+			LOG.warning("Failed to read fallback content for: " + octPath(file) + " - " + e.getMessage());
+		}
 	}
 
 	private String octPath(IFile file) {
@@ -261,9 +284,17 @@ public class EditorManager implements IPartListener2 {
 			return;
 		}
 		String octPath = octPath(file);
-		if (findEditorState(octPath) == null) {
+		TrackedEditor state = findEditorState(octPath);
+		if (state == null) {
 			// Not registered yet — partOpened() sends the initial selection itself.
 			return;
+		}
+		if (state.versionedDocument().isDetached()) {
+			// The document's own document/open or document/didChange was answered
+			// with an error, e.g. a stale openId after a reopen raced an in-flight
+			// request. Nothing else re-arms this — try again now that the user is
+			// back in this editor.
+			documentRegistry.reopen(octPath);
 		}
 		sendCurrentSelection(octPath, textEditor);
 	}
@@ -284,10 +315,14 @@ public class EditorManager implements IPartListener2 {
 		if (!(textEditor.getSelectionProvider().getSelection() instanceof ITextSelection textSelection)) {
 			return;
 		}
+		TrackedEditor state = findEditorState(octPath);
+		if (state == null) {
+			return;
+		}
 		ClientTextSelection selection = new ClientTextSelection("self", textSelection.getOffset(),
 				textSelection.getOffset() + textSelection.getLength(), false);
 		try {
-			remoteService.updateTextSelection(octPath, new ClientTextSelection[] { selection });
+			state.versionedDocument().sendSelection(new ClientTextSelection[] { selection });
 		} catch (Exception e) {
 			LOG.warning("Failed to send selection for " + octPath + ": " + e.getMessage());
 		}
@@ -324,7 +359,7 @@ public class EditorManager implements IPartListener2 {
 		if (findEditorState(octPath) != null) {
 			return false;
 		}
-		TrackedEditor tracked = TrackedEditor.attach(octPath, editor, remoteService);
+		TrackedEditor tracked = TrackedEditor.attach(octPath, editor, documentRegistry);
 		if (tracked == null) {
 			return false;
 		}
@@ -338,6 +373,7 @@ public class EditorManager implements IPartListener2 {
 			return;
 		}
 		state.detach();
+		documentRegistry.close(octPath);
 		editorStates.values().remove(state);
 		annotations.forget(state);
 	}
@@ -345,63 +381,22 @@ public class EditorManager implements IPartListener2 {
 	// ---- Remote updates ----
 
 	/**
-	 * Apply remote document edits with echo suppression. Port of
-	 * EditorManager.updateDocument.
+	 * Answers an inbound {@code document/applyEdit}. Synchronous and must be
+	 * called on the thread that owns {@link #documentRegistry}'s documents (the
+	 * UI thread) — see {@code OCTMessageHandler.applyEdit}, which is what gives
+	 * this its "handled in the order received, didChange before the answer"
+	 * guarantee; nothing in here or below it hops threads again.
 	 */
-	public void updateDocument(String octPath, TextDocumentInsert[] updates) {
-		if (updates == null || updates.length == 0) {
-			return;
-		}
-		UIThread.asyncExec(() -> {
-			TrackedEditor state = findEditorState(octPath);
-			if (state == null) {
-				return;
-			}
-
-			state.sendUpdates().set(false);
-			DocumentRewriteSession session = null;
-			IDocument doc = state.document();
-			try {
-				if (doc instanceof IDocumentExtension4 ext4) {
-					session = ext4.startRewriteSession(DocumentRewriteSessionType.UNRESTRICTED);
-				}
-				for (TextDocumentInsert insert : updates) {
-					int start = insert.startOffset;
-					int end = insert.endOffset != null ? insert.endOffset : start;
-					int length = end - start;
-					String text = insert.text != null ? insert.text.replace("\r\n", "\n") : "";
-					int docLen = doc.getLength();
-					start = Math.min(start, docLen);
-					length = Math.min(length, docLen - start);
-					if (isSeedEcho(doc, start, length, text)) {
-						continue;
-					}
-					try {
-						doc.replace(start, length, text);
-					} catch (BadLocationException e) {
-						LOG.warning("Bad location applying remote edit: " + e.getMessage());
-					}
-				}
-			} finally {
-				if (session != null && doc instanceof IDocumentExtension4 ext4) {
-					ext4.stopRewriteSession(session);
-				}
-				state.sendUpdates().set(true);
-			}
-		});
+	public ApplyEditResult applyEdit(ApplyEditParams params) {
+		return documentRegistry.applyEdit(params);
 	}
 
 	/**
-	 * Guest editors load from EFS before Yjs is seeded. The seed then arrives as
-	 * insert-at-0 of the <em>entire</em> current buffer. Applying that prepends and
-	 * duplicates. A one-character insert at 0 (typing at the start) must still go
-	 * through — {@code "2"} into {@code "1"} is a real edit.
+	 * Answers an inbound {@code document/getBuffer}. Same threading requirement
+	 * as {@link #applyEdit}, and never throws — see {@code OCTMessageHandler}.
 	 */
-	public static boolean isSeedEcho(IDocument doc, int start, int length, String text) {
-		if (length != 0 || start != 0 || text == null || text.length() <= 1) {
-			return false;
-		}
-		return text.equals(doc.get().replace("\r\n", "\n"));
+	public DocumentBuffer getBuffer(GetBufferParams params) {
+		return documentRegistry.getBuffer(params);
 	}
 
 	/**
@@ -454,37 +449,26 @@ public class EditorManager implements IPartListener2 {
 	}
 
 	/**
-	 * Called on the host when a guest opens an editor. Regardless of the "follow
-	 * guest selection" setting, the Yjs doc must be seeded with real content or the
-	 * guest ends up looking at a blank buffer. Only actually stealing the host's
-	 * editor focus (opening/activating the part) is gated behind
-	 * {@link #followGuestSelection}.
-	 *
-	 * <p>
-	 * When the host already has the file open, the registered editor has seeded it
-	 * (and holds the authoritative, possibly unsaved, buffer) — nothing to do here.
-	 * Otherwise push the on-disk content ourselves, exactly once per path. Upstream
-	 * {@code editor.onOpen} does read the host's file via {@code readOwnFile} as a
-	 * backstop, but only when the path is not in the shared doc yet, and it never
-	 * tells the service process what a host <em>editor</em> holds.
+	 * Called on the host when a guest opens an editor. Only actually stealing the
+	 * host's editor focus (opening/activating the part) is gated behind
+	 * {@link #followGuestSelection} — when it is off, there is nothing left to do
+	 * here: the service process reads the host's file itself over
+	 * {@code fileSystem/readFile} and shares its content, syncing this client's
+	 * copy once it later sends {@code document/open} for the path (e.g. because
+	 * the host's own editor opens it, or because follow mode activated it).
 	 */
 	public void guestOpenedEditor(String documentPath) {
 		UIThread.asyncExec(() -> {
+			if (!followGuestSelection) {
+				return;
+			}
 			String path = OctPaths.normalize(documentPath);
 			IFile file = eclipseFile(path);
 			if (file == null) {
 				return;
 			}
-
-			boolean alreadyKnown = findEditorState(path) != null || !seedGate.markSeeded(path);
-
-			if (followGuestSelection) {
-				// Opens the part, which triggers partOpened() -> trackEditor(), which
-				// seeds from the live buffer and drops the seeded-path marker again.
-				activateEditor(file);
-			} else if (!alreadyKnown) {
-				seedGate.seedFromDisk(file, path);
-			}
+			// Opens the part, which triggers partOpened() -> trackEditor().
+			activateEditor(file);
 		});
 	}
 
@@ -638,18 +622,14 @@ public class EditorManager implements IPartListener2 {
 			if (state == null) {
 				return;
 			}
-			// The document is normally already up to date via Yjs sync; only
-			// replace it if the incoming content actually differs, suppressing
-			// echo so we don't broadcast the change back to peers.
+			// The document is normally already up to date via versioned sync; only
+			// replace it if the incoming content actually differs. Reported like
+			// any other change of the buffer — a save that changes the text is a
+			// real version bump the service process must learn about.
 			if (content != null) {
 				String incoming = new String(content, StandardCharsets.UTF_8).replace("\r\n", "\n");
 				if (!incoming.equals(state.document().get())) {
-					state.sendUpdates().set(false);
-					try {
-						state.document().set(incoming);
-					} finally {
-						state.sendUpdates().set(true);
-					}
+					state.document().set(incoming);
 				}
 			}
 			try {
@@ -678,7 +658,6 @@ public class EditorManager implements IPartListener2 {
 		if (provider == null || input == null || !provider.canSaveDocument(input)) {
 			return;
 		}
-		state.sendUpdates().set(false);
 		try {
 			OctFileStore.suppressWrite(() -> {
 				try {
@@ -692,8 +671,6 @@ public class EditorManager implements IPartListener2 {
 				throw core;
 			}
 			throw e;
-		} finally {
-			state.sendUpdates().set(true);
 		}
 	}
 
@@ -718,7 +695,6 @@ public class EditorManager implements IPartListener2 {
 		// Synchronously, like disposed above: an already-armed name-tag timer must
 		// see the session as gone when it fires, not only once the block below ran.
 		annotations.dispose();
-		seedGate.dispose();
 		peerDocumentPaths.clear();
 		followingPeerId = null;
 		followGuestSelection = false;

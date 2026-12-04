@@ -28,15 +28,19 @@ import org.eclipse.oct.internal.fs.WorkspaceFileSystemServiceHolder;
 import org.eclipse.oct.internal.rpc.BaseMessageHandler;
 import org.eclipse.oct.internal.rpc.FileSystemService;
 import org.eclipse.oct.prefs.OCTSettings;
+import org.eclipse.oct.protocol.ApplyEditParams;
+import org.eclipse.oct.protocol.ApplyEditResult;
+import org.eclipse.oct.protocol.ApplyEditResultKind;
 import org.eclipse.oct.protocol.ClientTextSelection;
+import org.eclipse.oct.protocol.DocumentBuffer;
 import org.eclipse.oct.protocol.FileChange;
 import org.eclipse.oct.protocol.FileChangeEvent;
 import org.eclipse.oct.protocol.FileChangeEventType;
 import org.eclipse.oct.protocol.FileContent;
+import org.eclipse.oct.protocol.GetBufferParams;
 import org.eclipse.oct.protocol.InitData;
 import org.eclipse.oct.protocol.Peer;
 import org.eclipse.oct.protocol.SessionData;
-import org.eclipse.oct.protocol.TextDocumentInsert;
 import org.eclipse.oct.ui.PeerColors;
 import org.eclipse.oct.util.EventEmitter;
 import org.eclipse.oct.util.OctPaths;
@@ -190,10 +194,17 @@ public class CollaborationInstance {
 		}
 	}
 
-	public void updateDocument(String url, TextDocumentInsert[] updates) {
-		if (editorManager != null) {
-			editorManager.updateDocument(url, updates);
+	/** See {@code OCTMessageHandler.applyEdit}; must run on the UI thread. */
+	public ApplyEditResult applyEdit(ApplyEditParams params) {
+		if (editorManager == null) {
+			return new ApplyEditResult(ApplyEditResultKind.notOpen);
 		}
+		return editorManager.applyEdit(params);
+	}
+
+	/** See {@code OCTMessageHandler.getBuffer}; must run on the UI thread. */
+	public DocumentBuffer getBuffer(GetBufferParams params) {
+		return editorManager != null ? editorManager.getBuffer(params) : null;
 	}
 
 	public void editorOpened(String documentPath, String peerId) {
@@ -257,8 +268,9 @@ public class CollaborationInstance {
 	/**
 	 * Host persisted {@code protocolPath}. Mark an open guest editor clean.
 	 * Do not {@code refreshLocal} an open editor — Eclipse would reload from
-	 * EFS and {@code DocumentSyncListener} would send the whole buffer back
-	 * as an insert, duplicating content. Runs off the JSON-RPC reader.
+	 * EFS and report the reload as a whole-buffer change instead of relying on
+	 * {@code saveIfOpen}'s own only-if-different content check. Runs off the
+	 * JSON-RPC reader.
 	 */
 	public void acceptHostSave(String protocolPath, byte[] content) {
 		if (isHost || protocolPath == null) {

@@ -5,7 +5,6 @@
 package org.eclipse.oct.editor;
 
 import java.lang.reflect.Method;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 import org.eclipse.jface.text.IDocument;
@@ -17,7 +16,6 @@ import org.eclipse.jface.text.source.IAnnotationModelExtension;
 import org.eclipse.jface.text.source.ISourceViewer;
 import org.eclipse.jface.viewers.IPostSelectionProvider;
 import org.eclipse.jface.viewers.ISelectionProvider;
-import org.eclipse.oct.internal.rpc.OCTService;
 import org.eclipse.swt.SWT;
 import org.eclipse.ui.texteditor.AbstractTextEditor;
 import org.eclipse.ui.texteditor.ITextEditor;
@@ -41,8 +39,7 @@ public class TrackedEditor {
 	private final ITextEditor editor;
 	private final IDocument document;
 	private final AnnotationModel peerModel;
-	private final DocumentSyncListener docListener;
-	private final AtomicBoolean sendUpdates;
+	private final VersionedDocument versionedDocument;
 
 	private final SelectionSyncListener selListener;
 	/** Non-null when selListener was added as a post-selection listener. */
@@ -55,15 +52,14 @@ public class TrackedEditor {
 	private final AnnotationPainter painter;
 
 	private TrackedEditor(ITextEditor editor, IDocument document, AnnotationModel peerModel,
-			DocumentSyncListener docListener, AtomicBoolean sendUpdates, SelectionSyncListener selListener,
+			VersionedDocument versionedDocument, SelectionSyncListener selListener,
 			IPostSelectionProvider postSelectionProvider, ISelectionProvider viewerSelectionProvider,
 			PeerCursorDrawingStrategy cursorStrategy, PeerSelectionDrawingStrategy selectionStrategy,
 			AnnotationPainter painter) {
 		this.editor = editor;
 		this.document = document;
 		this.peerModel = peerModel;
-		this.docListener = docListener;
-		this.sendUpdates = sendUpdates;
+		this.versionedDocument = versionedDocument;
 		this.selListener = selListener;
 		this.postSelectionProvider = postSelectionProvider;
 		this.viewerSelectionProvider = viewerSelectionProvider;
@@ -77,21 +73,16 @@ public class TrackedEditor {
 	 * {@code null} when the editor has no document yet, in which case nothing
 	 * was installed and the caller must not treat it as tracked.
 	 */
-	public static TrackedEditor attach(String octPath, ITextEditor editor, OCTService remoteService) {
+	public static TrackedEditor attach(String octPath, ITextEditor editor, DocumentRegistry documentRegistry) {
 		IDocument document = editor.getDocumentProvider().getDocument(editor.getEditorInput());
 		if (document == null) {
 			return null;
 		}
 
-		// Pure echo guard now (see DocumentSyncListener's class doc): toggled off
-		// only while applying a remote edit or save-triggered document.set() to
-		// this same IDocument, so defaults to enabled. Seed-confirmation gating is
-		// handled independently by DocumentSyncListener's own queue — see
-		// DocumentSeedGate and enableAndFlush().
-		AtomicBoolean sendUpdates = new AtomicBoolean(true);
-
-		DocumentSyncListener docListener = new DocumentSyncListener(octPath, remoteService, sendUpdates);
-		document.addDocumentListener(docListener);
+		// Starts the versioned synchronization of this document (document/open)
+		// and attaches itself as the document's IDocumentListener — see
+		// VersionedDocument.
+		VersionedDocument versionedDocument = documentRegistry.open(octPath, document);
 
 		ISourceViewer viewer = sourceViewerOf(editor);
 
@@ -99,7 +90,7 @@ public class TrackedEditor {
 		// as a *post*-selection listener on the editor's own provider or as a plain
 		// one on the viewer's, and detach() has to undo exactly that pairing
 		// (removing it from the wrong provider leaves it firing after the session).
-		SelectionSyncListener selListener = new SelectionSyncListener(octPath, remoteService, "self");
+		SelectionSyncListener selListener = new SelectionSyncListener(versionedDocument, "self");
 		IPostSelectionProvider postSelectionProvider = null;
 		ISelectionProvider viewerSelectionProvider = null;
 		if (editor.getSelectionProvider() instanceof IPostSelectionProvider postSelect) {
@@ -126,13 +117,17 @@ public class TrackedEditor {
 				: null;
 
 		LOG.info("Registered editor for: " + octPath);
-		return new TrackedEditor(editor, document, peerModel, docListener, sendUpdates, selListener,
+		return new TrackedEditor(editor, document, peerModel, versionedDocument, selListener,
 				postSelectionProvider, viewerSelectionProvider, cursorStrategy, selectionStrategy, painter);
 	}
 
-	/** Undoes {@link #attach} exactly. Must run on the UI thread. */
+	/**
+	 * Undoes {@link #attach} exactly, except for the document's own
+	 * {@code document/*} synchronization — that is released separately via
+	 * {@link DocumentRegistry#close}, since it outlives this editor whenever the
+	 * same document is still open elsewhere. Must run on the UI thread.
+	 */
 	public void detach() {
-		document.removeDocumentListener(docListener);
 		// Mirror attach() exactly: the listener sits on whichever provider it was
 		// added to, not necessarily the viewer's.
 		if (selListener != null) {
@@ -175,17 +170,8 @@ public class TrackedEditor {
 		return peerModel;
 	}
 
-	/**
-	 * Echo guard: cleared while a remote edit or save-driven {@code set()} is
-	 * applied to this editor's document, so the change is not broadcast back.
-	 */
-	public AtomicBoolean sendUpdates() {
-		return sendUpdates;
-	}
-
-	/** Releases edits queued while this editor's seed was still unconfirmed. */
-	public void enableAndFlush() {
-		docListener.enableAndFlush();
+	public VersionedDocument versionedDocument() {
+		return versionedDocument;
 	}
 
 	/** Repaints the widget so changed peer annotations become visible. */

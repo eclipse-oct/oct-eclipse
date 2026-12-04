@@ -17,11 +17,16 @@ import org.eclipse.lsp4j.jsonrpc.services.JsonNotification;
 import org.eclipse.lsp4j.jsonrpc.services.JsonRequest;
 import org.eclipse.oct.internal.CollaborationInstance;
 import org.eclipse.oct.internal.auth.AuthenticationService;
+import org.eclipse.oct.protocol.ApplyEditParams;
+import org.eclipse.oct.protocol.ApplyEditResult;
+import org.eclipse.oct.protocol.ApplyEditResultKind;
 import org.eclipse.oct.protocol.AuthMetadata;
 import org.eclipse.oct.protocol.ClientTextSelection;
+import org.eclipse.oct.protocol.DocumentBuffer;
+import org.eclipse.oct.protocol.GetBufferParams;
 import org.eclipse.oct.protocol.InitData;
+import org.eclipse.oct.protocol.InternalError;
 import org.eclipse.oct.protocol.Peer;
-import org.eclipse.oct.protocol.TextDocumentInsert;
 import org.eclipse.oct.protocol.User;
 import org.eclipse.oct.util.EventEmitter;
 import org.eclipse.oct.util.UIThread;
@@ -54,10 +59,14 @@ public class OCTMessageHandler extends BaseMessageHandler {
 	}
 
 	@JsonNotification
-	public void error(String message, String stack) {
-		LOG.severe("OCT service error: " + message);
-		if (stack != null) {
-			LOG.severe("Stack: " + stack);
+	public void error(InternalError error) {
+		// Upstream sends this as a single object, not two positional params — it
+		// previously did not reach this handler at all (the old two-String
+		// signature never matched the wire shape), so a service-process-side
+		// failure was silently invisible here.
+		LOG.severe("OCT service error: " + error.message);
+		if (error.stack != null) {
+			LOG.severe("Stack: " + error.stack);
 		}
 	}
 
@@ -87,6 +96,51 @@ public class OCTMessageHandler extends BaseMessageHandler {
 				result.complete(false);
 			}
 		});
+		return result;
+	}
+
+	/**
+	 * Answers an inbound {@code document/applyEdit}. The protocol requires
+	 * {@code applyEdit}/{@code getBuffer} for one document to be handled in the
+	 * order they were received, on the thread that changes the buffer, with the
+	 * resulting {@code document/didChange} sent before the answer. lsp4j
+	 * consumes inbound requests on a single reader thread in receive order, and
+	 * {@code Display.asyncExec} is a strict FIFO queue, so simply hopping onto
+	 * the UI thread here — never completing this future before that hop runs —
+	 * gives all three guarantees without any extra synchronization.
+	 *
+	 * <p>
+	 * Deliberately {@code asyncExec}, not {@code supplyAsync}: the common pool
+	 * has no ordering guarantee and is not the UI thread, so a document's
+	 * {@code IDocument.replace} and the listener callbacks it fires would race
+	 * across requests. Deliberately not {@code syncExec} either — calling it
+	 * from this reader thread deadlocks (see {@code CollaborationInstance}'s
+	 * save path, which hops via {@code supplyAsync} for exactly that reason).
+	 */
+	@JsonRequest(value = "document/applyEdit")
+	public CompletableFuture<ApplyEditResult> applyEdit(ApplyEditParams params) {
+		CompletableFuture<ApplyEditResult> result = new CompletableFuture<>();
+		Display display = UIThread.display();
+		if (display == null || collaborationInstance == null) {
+			// No workbench (or no session yet) to apply this against — the
+			// document cannot be open under any openId we'd recognize.
+			result.complete(new ApplyEditResult(ApplyEditResultKind.notOpen));
+			return result;
+		}
+		display.asyncExec(() -> result.complete(collaborationInstance.applyEdit(params)));
+		return result;
+	}
+
+	/** See {@link #applyEdit}; the same ordering requirement and reasoning applies. */
+	@JsonRequest(value = "document/getBuffer")
+	public CompletableFuture<DocumentBuffer> getBuffer(GetBufferParams params) {
+		CompletableFuture<DocumentBuffer> result = new CompletableFuture<>();
+		Display display = UIThread.display();
+		if (display == null || collaborationInstance == null) {
+			result.complete(null);
+			return result;
+		}
+		display.asyncExec(() -> result.complete(collaborationInstance.getBuffer(params)));
 		return result;
 	}
 
@@ -135,13 +189,6 @@ public class OCTMessageHandler extends BaseMessageHandler {
 	public void updateTextSelection(String url, ClientTextSelection[] selections) {
 		if (collaborationInstance != null) {
 			collaborationInstance.updateTextSelection(url, selections);
-		}
-	}
-
-	@JsonNotification(value = "awareness/updateDocument")
-	public void updateDocument(String url, TextDocumentInsert[] updates) {
-		if (collaborationInstance != null) {
-			collaborationInstance.updateDocument(url, updates);
 		}
 	}
 

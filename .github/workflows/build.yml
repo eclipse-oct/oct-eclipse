@@ -40,7 +40,7 @@ concurrency:
 # place it is written; a manual run can override it via the oct_ref input
 # (absent on push/PR, where it evaluates to null and falls through).
 env:
-  OCT_REF: ${{ github.event.inputs.oct_ref || 'v0.3.1' }}
+  OCT_REF: ${{ github.event.inputs.oct_ref || 'jiden/improve-service-process-sync' }}
 
 jobs:
   # The oct-service-process executable is a Node single-executable bundle, so it
