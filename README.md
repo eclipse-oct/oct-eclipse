@@ -60,7 +60,7 @@ oct-eclipse/
     src/                            Java sources
       org/eclipse/oct/
         protocol/     POJOs (Workspace, SessionData, Peer, FileContent, …)
-        editor/       EditorManager, DocumentSyncListener, PeerAnnotation, drawing strategies
+        editor/       EditorManager, VersionedDocument, DocumentRegistry, PeerAnnotation, drawing strategies
         ui/           SessionView, StatusBarContribution, command handlers
         prefs/        OCTSettings, OCTPreferencePage
         util/         EventEmitter, OctPaths

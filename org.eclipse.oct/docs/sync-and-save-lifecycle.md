@@ -7,25 +7,47 @@ and `open-collaboration-service-process` reference implementations in
 
 ## Outgoing (Eclipse -> peers)
 
-| Trigger | Code path | RPC call |
-|---|---|---|
-| Live keystroke in an open editor | `DocumentSyncListener.documentChanged` (guarded by `sendUpdates`, echo-safe) | `awareness/updateDocument` (incremental) |
-| Caret/selection change | `SelectionSyncListener.selectionChanged` | `awareness/updateTextSelection` |
-| Editor opened, first time only — **including editors already open when the session starts** (`EditorManager`'s constructor sweeps `getEditorReferences()` via `adoptOpenEditors`, since `partOpened` only fires for editors opened afterwards) | `EditorManager.partOpened` / `adoptOpenEditors` -> `trackEditor` -> `registerEditor` returns `true` once per path | `awareness/openDocument` (full content, exactly once per registration), followed by `awareness/getDocumentContent` polling in `confirmSeedThenEnableUpdates` before `sendUpdates` is flipped on (closes a real corruption race against the seed — see [ADR-0002](../../docs/adr/0002-seed-confirmation-gate-with-timeout-fallback.md)) |
-| Disk change (host only) — save, create, delete, rename | `WorkspaceChangeListener.resourceChanged` (only for hosted projects) | `fileSystem/change` broadcast |
-| Guest saves a file | `OctFileStore.openOutputStream().close()` (fired by Eclipse's normal save lifecycle on the linked `oct://` resource) | `fileSystem/writeFile` request -> host |
+Every `document/*` message is a **request**, not a notification: the service
+process answers one it cannot handle with an error, and `VersionedDocument`
+treats a failed `document/open`/`didChange` as "this document is no longer
+synced" and detaches it until the next `reopen` (the only signal the protocol
+gives that the other side lost track of it).
 
-## Incoming (peers -> Eclipse)
+| Trigger | Code path | RPC call | Kind |
+|---|---|---|---|
+| Live keystroke in an open editor | `VersionedDocument.documentChanged` (silent while `applying`, i.e. while an inbound edit is being applied) | `document/didChange` — the change as reported by the `DocumentEvent`, at `version + 1` | request |
+| Caret/selection change | `SelectionSyncListener.selectionChanged` -> `VersionedDocument.sendSelection` | `document/didChangeSelection` — offsets *and* the version they address, read together | request |
+| Editor opened, first time only — **including editors already open when the session starts** (`EditorManager`'s constructor sweeps `getEditorReferences()` via `adoptOpenEditors`, since `partOpened` only fires for editors opened afterwards) | `EditorManager.partOpened` / `adoptOpenEditors` -> `trackEditor` -> `DocumentRegistry.open` (once per path, refCounted) | `document/open` — full content at version 0, a fresh `openId`, and the buffer's EOL | request |
+| Editor closed | `EditorManager.partClosed` -> `unregisterEditor` -> `DocumentRegistry.close` | `document/close`, sent only once the last reference to that path is released | request |
+| Disk change (host only) — save, create, delete, rename | `WorkspaceChangeListener.resourceChanged` (only for hosted projects) | `fileSystem/change` broadcast | notification |
+| Guest saves a file | `OctFileStore.openOutputStream().close()` (fired by Eclipse's normal save lifecycle on the linked `oct://` resource) | `fileSystem/writeFile` -> host | request |
+
+## Inbound requests we must answer (peers -> Eclipse)
+
+These are the two messages where an answer is part of the protocol, not just
+an acknowledgement — the service process acts on what it gets back. Both are
+dispatched from the lsp4j reader thread onto the UI thread
+(`Display.asyncExec`, never `syncExec`), applied there, and the future is
+completed from that same hop, so they are handled in the order received, on
+the thread that mutates the buffer, with the resulting `document/didChange`
+sent *before* the answer. See [ADR-0004](../../docs/adr/0004-client-owned-document-versions.md).
+
+| Request | Handler | Answer |
+|---|---|---|
+| `document/applyEdit` | `OCTMessageHandler.applyEdit` -> `CollaborationInstance` -> `EditorManager` -> `DocumentRegistry` -> `VersionedDocument.applyEdit` | `applied` once the whole batch has been applied back-to-front and reported as exactly one `didChange` at `baseVersion + 1`; `outdated` if the buffer is at another version or the changes do not fit it (rejected, never clamped — the buffer is left byte-identical); `notOpen` for an unknown path, a stale `openId`, or a detached document. With no workbench/session, `notOpen` immediately rather than letting the service process wait out its edit timeout. |
+| `document/getBuffer` | `OCTMessageHandler.getBuffer` -> … -> `VersionedDocument.getBuffer` | The buffer's text and current version, or `null` for an unknown path / stale `openId`. Only ever sent to recover a client the service process can no longer follow — receiving one at all means this client broke a protocol rule, which is why the integration suite asserts none arrive. |
+
+## Incoming notifications (peers -> Eclipse)
 
 | Notification | Handler | Effect |
 |---|---|---|
 | `init` (guest) | `OCTMessageHandler.init` -> `CollaborationInstance.initPeers` -> `autoFollowHost` | First point at which the host's peer id is known, which is what follow mode keys on. Arms `EditorManager.followPeer(host.id)` when the `autoFollowHost` preference is on (the default), so a guest starts out following the host; the actual navigation still waits for the next `awareness/updateTextSelection`, since that is what carries a position to jump to. Guest-side only — on a host the same `followGuestSelection` flag means the opposite thing ("a guest opening a file may steal my editor focus") and deliberately stays off. Armed at most once per session, so a re-delivered `init` cannot switch following back on after the user unchecked it in the Session view. |
-| `awareness/updateDocument` | `CollaborationInstance.updateDocument` -> `EditorManager.updateDocument` | Applies `IDocument.replace()` with echo suppression — **only if the path has a registered `EditorState`**, i.e. is actually open somewhere locally. If not open, silently dropped (by design — there's no live buffer to mutate; the next open / `getDocumentContent` pulls the current Yjs content anyway). |
-| `awareness/updateTextSelection` | `EditorManager.updateTextSelection` | Renders peer cursor/selection annotations, plus per-peer follow-mode navigation if `followingPeerId` is set. Also sweeps the reporting peer's annotations out of every *other* open editor — a peer that switched files never gets an explicit empty update for the file it left (see the `peerLeft` row below), so the old file's `PeerAnnotation`s would otherwise linger forever. |
-| `editorOpened` (host only) | `CollaborationInstance.editorOpened` -> `EditorManager.guestOpenedEditor` | Host already has the file open: nothing to do — its registered editor seeded the path and holds the authoritative (possibly unsaved) buffer. Host does not: pushes the **on-disk** content via `awareness/openDocument`, exactly once per path (`seededPaths` guard), without opening an editor. Only opens/activates the UI editor if "Follow guest selection" is on. Upstream `editor.onOpen`'s `readOwnFile` is a second backstop, but it also reads disk, never a dirty host buffer. |
+| `awareness/updateTextSelection` | `EditorManager.updateTextSelection` | Renders peer cursor/selection annotations, plus per-peer follow-mode navigation if `followingPeerId` is set. Offsets arrive already translated into this client's buffer by the service process. Also sweeps the reporting peer's annotations out of every *other* open editor — a peer that switched files never gets an explicit empty update for the file it left (see the `peerLeft` row below), so the old file's `PeerAnnotation`s would otherwise linger forever. |
+| `editorOpened` (host only) | `CollaborationInstance.editorOpened` -> `EditorManager.guestOpenedEditor` | Records which file the peer is in (for the Session view) and, **only** if "Follow guest selection" is on, opens/activates that editor. Nothing is seeded from here any more: the guest's own `document/open` makes the host's service process read the host's file itself (upstream `editor.onOpen` -> `seedFromOwnFile`), and this client syncs the path once it sends its own `document/open` for it. |
 | `peerLeft` | `CollaborationInstance.peerLeft` -> `EditorManager.forgetPeer` | Removes the peer's entry from `peerDocumentPaths`, resets `followingPeerId`/`followGuestSelection` if the departed peer was the one being followed, releases its `PeerColors` slot, and sweeps its `PeerAnnotation`s from every open editor. Nothing over the wire ever tells a client a peer's selections dropped to zero (`checkSelectionUpdated` in `open-collaboration-service-process` only iterates *present* awareness states), so this cleanup has to be driven locally from `peerLeft` rather than from another awareness update. |
-| `fileSystem/change` (guest only — host ignores its own broadcast) | `CollaborationInstance.handleFileSystemChange` | Invalidates EFS caches. For `Update` on an open editor, `saveIfOpen` marks it clean and **skips** `refreshLocal` — a refresh would auto-reload the now-clean editor and `DocumentSyncListener` would echo the whole buffer as an insert (duplicated content). Closed files still refresh so the explorer stays current, via `project.refreshLocal(DEPTH_INFINITE)` — a full-project rescan on every change, not just the changed path; functionally safe today but worth revisiting if file churn on large workspaces ever makes it expensive. |
-| `fileSystem/writeFile` (host) | `FileSystemMessageHandler.writeFile` -> `EditorManager.saveIfOpen` | If host has it open: replaces content only if it actually differs (avoids a needless echo) and calls `editor.doSave()`. Otherwise falls straight through to `WorkspaceFileSystemService.writeFile` (direct disk write). |
+| `error` | `OCTMessageHandler.error` | Logs a service-process-side failure. Upstream sends this as a single object (`{message, stack?}`); the older two-positional-parameter signature never matched the wire shape, so these failures did not reach Eclipse at all before 0.4.0. |
+| `fileSystem/change` (guest only — host ignores its own broadcast) | `CollaborationInstance.handleFileSystemChange` | Invalidates EFS caches. For `Update` on an open editor, `saveIfOpen` marks it clean and **skips** `refreshLocal` — a refresh would reload the now-clean editor from EFS, and that reload is a real buffer change this client would then have to report. Closed files still refresh so the explorer stays current, via `project.refreshLocal(DEPTH_INFINITE)` — a full-project rescan on every change, not just the changed path; functionally safe today but worth revisiting if file churn on large workspaces ever makes it expensive. |
+| `fileSystem/writeFile` (host) | `FileSystemMessageHandler.writeFile` -> `EditorManager.saveIfOpen` | If host has it open: replaces content only if it actually differs and calls `editor.doSave()`. A `document.set(...)` that does change the text is a real buffer change and is reported like any other. Otherwise falls straight through to `WorkspaceFileSystemService.writeFile` (direct disk write). |
 | `fileSystem/writeFile` (guest) | `FileSystemMessageHandler.writeFile` -> `EditorManager.saveIfOpen` | Host already persisted the file. Guest applies content if needed, then `saveDocument(..., overwrite=true)` with `OctFileStore.suppressWrite` so the editor goes clean without echoing `writeFile` back or hitting Eclipse's "file changed on the file system" dialog. File not open: cache invalidate + refresh only. |
 
 ## Will "save" work?
@@ -53,6 +75,6 @@ through `OctFileStore`, sending `writeFile` to the host. Host applies it via
 `saveIfOpen` (clearing host's own dirty flag if it has the file open) or a
 direct disk write otherwise. The guest's own dirty flag clears through
 Eclipse's ordinary local save mechanics, independent of the RPC round trip.
-The host's resulting disk write also fires `WorkspaceChangeListener` →
+The host's resulting disk write also fires `WorkspaceChangeListener` ->
 `Update` broadcast to *other* guests (and echoes back to the originating
 guest too, but that's a no-op since content already matches).

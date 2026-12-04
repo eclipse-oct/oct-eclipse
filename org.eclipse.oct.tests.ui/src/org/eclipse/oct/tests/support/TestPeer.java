@@ -19,7 +19,10 @@ import org.eclipse.oct.internal.rpc.FileSystemMessageHandler;
 import org.eclipse.oct.internal.rpc.FileSystemService;
 import org.eclipse.oct.internal.rpc.OCTService;
 import org.eclipse.oct.internal.rpc.ServiceProcess;
+import org.eclipse.oct.protocol.ApplyEditParams;
+import org.eclipse.oct.protocol.GetBufferParams;
 import org.eclipse.oct.protocol.InitData;
+import org.eclipse.oct.protocol.InternalError;
 import org.eclipse.oct.protocol.Peer;
 import org.eclipse.oct.protocol.SessionData;
 import org.eclipse.oct.protocol.User;
@@ -39,12 +42,14 @@ import org.eclipse.ui.IEditorPart;
  * like production {@code SessionService.sessionCreated}) backed by a temporary
  * {@link IProject}, so that inbound {@code fileSystem/*} RPCs from the guest
  * are answered by the production path-conversion code against real files on
- * disk, and a real {@link IEditorPart} opened on the host's
- * project exercises the production {@code DocumentSyncListener}/seed-sync code
- * path. For guest peers we deliberately skip constructing the
- * CollaborationInstance to avoid triggering the linked-folder / workbench code
- * paths (see {@code CollaborationInstance.initializeSharedFolders}), which are
- * out of scope for this suite.
+ * disk, and a real {@link IEditorPart} opened on the host's project exercises
+ * the production {@code VersionedDocument} path. For guest peers we
+ * deliberately skip constructing the CollaborationInstance to avoid triggering
+ * the linked-folder / workbench code paths (see
+ * {@code CollaborationInstance.initializeSharedFolders}), which are out of
+ * scope for this suite — a guest takes part in document sync through
+ * {@link #documents()} instead, which runs the same production classes over
+ * plain buffers.
  */
 public final class TestPeer implements AutoCloseable {
 
@@ -66,6 +71,7 @@ public final class TestPeer implements AutoCloseable {
 	private CollaborationInstance instance;
 	private EditorManager editorManager;
 	private SessionData sessionData;
+	private volatile HeadlessDocuments documents;
 
 	public TestPeer(String serverUrl, String username, Role role) {
 		this.role = role;
@@ -164,13 +170,45 @@ public final class TestPeer implements AutoCloseable {
 		return octHandler.firstTextSelection();
 	}
 
-	public CompletableFuture<TestOCTMessageHandler.DocumentUpdateEvent> firstDocumentUpdate() {
-		return octHandler.firstDocumentUpdate();
+	/**
+	 * This peer's versioned document stack, created on first use. For a guest
+	 * this is the only way it takes part in document sync at all — see
+	 * {@link HeadlessDocuments}.
+	 *
+	 * <p>
+	 * A host may use it too, to drive the protocol without a workbench the way
+	 * the raw {@code octService()} calls used to — but never for a path it also
+	 * opens an editor on: that path would then be open twice, under two
+	 * {@code openId}s, and whichever opened last makes the other one's inbound
+	 * requests answer {@code notOpen}.
+	 */
+	public HeadlessDocuments documents() {
+		HeadlessDocuments existing = documents;
+		if (existing == null) {
+			existing = new HeadlessDocuments(octService());
+			documents = existing;
+			octHandler.setDocuments(existing);
+		}
+		return existing;
 	}
 
-	/** Every {@code awareness/updateDocument} received so far, in arrival order. */
-	public List<TestOCTMessageHandler.DocumentUpdateEvent> documentUpdates() {
-		return octHandler.documentUpdates();
+	/** Every inbound {@code document/applyEdit} received so far, in arrival order. */
+	public List<ApplyEditParams> applyEdits() {
+		return octHandler.applyEdits();
+	}
+
+	/**
+	 * Every inbound {@code document/getBuffer} received so far — non-empty means
+	 * the service process had to recover this peer's buffer, i.e. the client
+	 * broke a protocol rule.
+	 */
+	public List<GetBufferParams> getBuffers() {
+		return octHandler.getBuffers();
+	}
+
+	/** Every {@code error} the service process reported to this peer. */
+	public List<InternalError> errors() {
+		return octHandler.errors();
 	}
 
 	public CompletableFuture<String> firstEditorOpened() {
@@ -232,6 +270,14 @@ public final class TestPeer implements AutoCloseable {
 
 	@Override
 	public void close() {
+		// Before the transport goes: document/close still has somewhere to go.
+		if (documents != null) {
+			try {
+				documents.close();
+			} catch (Exception ignored) {
+			}
+			documents = null;
+		}
 		try {
 			if (serviceProcess != null) {
 				serviceProcess.close();

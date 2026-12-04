@@ -5,11 +5,21 @@ Known minor issues and characteristics that are not actively being worked on
 ADR. Pull an item out into its own exec plan in
 [exec-plans/active/](exec-plans/active/) once someone actually starts on it.
 
+- **Split view puts a second editor on one document, and only the first is
+  tracked.** `EditorManager.registerEditor` refuses a second editor for a path
+  it already tracks, and `partClosed` unregisters by path regardless of which
+  instance closed — so closing one half of a split view releases the document
+  while the other half is still open. Edits still synchronize correctly
+  (both halves share one `IDocument`, so one `VersionedDocument` covers them),
+  what is missing is peer annotations in the second pane. The seam for fixing
+  this already exists: `DocumentRegistry` refcounts each path and only sends
+  `document/close` at zero, so the change is mostly wiring `partOpened`/
+  `partClosed` to it per editor instance rather than per path.
 - **`EditorManager` hardcodes the outgoing peer id as the literal string
-  `"self"`** instead of the plugin's real peer id — `sendCurrentSelection`
-  (`EditorManager.java:429`) and the `SelectionSyncListener` it constructs
-  (`EditorManager.java:492`) both do this; `SelectionSyncListener` itself just
-  forwards whatever `selfPeerId` it's given. Harmless today because
+  `"self"`** instead of the plugin's real peer id — `sendCurrentSelection` and
+  the `SelectionSyncListener` it constructs both do this;
+  `SelectionSyncListener` itself just forwards whatever `selfPeerId` it's
+  given. Harmless today because
   `open-collaboration-service-process`'s `updateYjsObjectSelection` ignores
   the `peer` field on outgoing selections (it ties the selection to the
   sender's own Yjs awareness state instead) — but sloppy, and would become a

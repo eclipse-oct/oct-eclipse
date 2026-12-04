@@ -9,7 +9,7 @@
 ## Why now
 
 The sibling `open-collaboration-tools` **deleted** `awareness/openDocument`,
-`awareness/updateDocument` and client→service `awareness/updateTextSelection`.
+`awareness/updateDocument` and client->service `awareness/updateTextSelection`.
 They are not kept alongside the new messages, so there is no transition window:
 the moment the pinned service-process version moves, document sync stops working
 entirely. Native clients are expected to bundle a pinned service process, which
@@ -23,14 +23,16 @@ most of all ADR-0002, whose revisit clause has literally fired.
 **The spec is upstream, not this file.** Read
 `open-collaboration-tools/packages/open-collaboration-service-process/Readme.md`,
 section "Document synchronization", plus `src/messages.ts`. It is still moving:
-on 2026-12-04 all four client→service `document/*` messages changed from
+on 2026-12-04 all four client->service `document/*` messages changed from
 notifications to **requests**, so that a message the service process cannot
 handle is answered with an error. Re-read it before starting, and again before
 finishing.
 
-While the upstream PR is open, both checkouts in
+Both checkouts in
 [.github/workflows/build.yml](../../../.github/workflows/build.yml) track
-`jiden/improve-service-process-sync` via `env.OCT_REF`.
+`service-process-v0.4.0` via `env.OCT_REF` — the released tag carrying this
+protocol (it was the open PR branch `jiden/improve-service-process-sync` while
+this plan was written).
 
 ## Decisions taken up front
 
@@ -57,19 +59,19 @@ While the upstream PR is open, both checkouts in
 
 ## Acceptance criteria
 
-- [ ] No `awareness/openDocument` / `awareness/updateDocument` /
-      client→service `awareness/updateTextSelection` remains in the plugin.
-- [ ] Each open document carries a client-owned version that goes up by exactly
+- [x] No `awareness/openDocument` / `awareness/updateDocument` /
+      client->service `awareness/updateTextSelection` remains in the plugin.
+- [x] Each open document carries a client-owned version that goes up by exactly
       one per reported buffer change, user edit and applied remote edit alike.
-- [ ] An `document/applyEdit` whose `baseVersion` is stale leaves the buffer
+- [x] An `document/applyEdit` whose `baseVersion` is stale leaves the buffer
       byte-identical, reports nothing, and answers `outdated`.
-- [ ] An applied edit is applied atomically back-to-front and reported as
+- [x] An applied edit is applied atomically back-to-front and reported as
       **exactly one** `document/didChange` at `baseVersion + 1`, sent **before**
       the `applied` answer.
-- [ ] `document/applyEdit` and `document/getBuffer` for one document are handled
+- [x] `document/applyEdit` and `document/getBuffer` for one document are handled
       in the order received, on the thread that mutates the buffer.
-- [ ] A stale `openId` or an unknown path is answered `notOpen` / `null`.
-- [ ] `mvn clean verify` passes against the pinned upstream ref, and a manual
+- [x] A stale `openId` or an unknown path is answered `notOpen` / `null`.
+- [x] `mvn clean verify` passes against the pinned upstream ref, and a manual
       two-peer session produces no recovery errors on the service process stderr.
 
 ## Design
@@ -119,8 +121,8 @@ split-view change.
 
 ```
 lsp4j reader thread  (sequential, in receive order)
-  └─ UIThread.asyncExec       (Display FIFO → order preserved)
-       └─ apply → send didChange → future.complete(result)
+  └─ UIThread.asyncExec       (Display FIFO -> order preserved)
+       └─ apply -> send didChange -> future.complete(result)
 ```
 
 This satisfies "in received order, on the thread that changes the buffer,
@@ -165,15 +167,15 @@ hop itself (`Display.asyncExec`'s FIFO ordering) — only the full
       *Risk*: a by-name/positional mismatch makes document messages fail silently
       at runtime.
 - [x] **B — `VersionedDocument`, `DocumentSender`, `OCTDocumentSender`** (L).
-      `applyEdit`: wrong `openId` or detached → `notOpen`; `baseVersion !=
-      version` → `outdated`; **validate the batch against the document length and
+      `applyEdit`: wrong `openId` or detached -> `notOpen`; `baseVersion !=
+      version` -> `outdated`; **validate the batch against the document length and
       reject rather than clamp** (the service recovers via `getBuffer`); then
       `applying = true`, open a `DocumentRewriteSession`, apply **back to front**,
       set `version = baseVersion + 1`, send **one** `didChange`, answer `applied`.
       *Risk*: a missed or doubled version bump desynchronizes the mirror for good.
 - [x] **C — New `org.eclipse.oct.tests` module + headless conformance tests**
       (L), straight after B, as the primary verification. Rename the existing
-      integration-test module `org.eclipse.oct.tests` → `org.eclipse.oct.tests.ui`
+      integration-test module `org.eclipse.oct.tests` -> `org.eclipse.oct.tests.ui`
       first (artifactId, directory, parent pom `<modules>`, every command example
       in `AGENTS.md` and this plan that names it — no functional change otherwise).
       Then create a new, standalone `org.eclipse.oct.tests` module: `eclipse-plugin`
@@ -192,18 +194,18 @@ hop itself (`Display.asyncExec`'s FIFO ordering) — only the full
       `VersionedDocumentTest` (a plain `org.eclipse.jface.text.Document` and a
       recording sender) and `DocumentRequestOrderingTest` (over the injected
       executor) land here and cover the five rules with no coverage today: stale
-      `baseVersion` → `outdated` with no mutation; `notOpen` for an unknown path
+      `baseVersion` -> `outdated` with no mutation; `notOpen` for an unknown path
       and for a stale `openId`; two `applyEdit`s and a `getBuffer` handled in
       receipt order; exactly one `didChange` per batch, sent before the answer;
       back-to-front atomicity. Expect each to run in a couple of seconds, not the
       30-55s an `eclipse-test-plugin` launch costs.
 - [x] **D — Inbound dispatch** (M). `applyEdit` / `getBuffer` in
-      `OCTMessageHandler`, delegating through `CollaborationInstance` →
-      `EditorManager` → `DocumentRegistry`.
+      `OCTMessageHandler`, delegating through `CollaborationInstance` ->
+      `EditorManager` -> `DocumentRegistry`.
       *Risk*: a future that is never completed hangs the service process.
 - [x] **E — Rewire `EditorManager` / `TrackedEditor`, delete the obsolete classes**
       (M). *Risk*: a leftover echo guard swallows a real version bump.
-- [ ] **F — EOL and de-normalization sweep** (S). Send `eol` from
+- [ ] **F — EOL and de-normalization sweep** (S, partly done). Send `eol` from
       `TextUtilities.getDefaultLineDelimiter(document)`, clamped to `\n` or
       `\r\n`; send `text` **raw**, since offsets are UTF-16 units of our own
       buffer. Five of the six `replace("\r\n", "\n")` sites disappear; the sixth
@@ -211,23 +213,32 @@ hop itself (`Display.asyncExec`'s FIFO ordering) — only the full
       also fixes `seedFromEditor` sending raw text while comparing a normalized
       copy — which is why a CRLF buffer can never confirm its seed today and
       always burns the full 10-second timeout.
-- [ ] **G — Save paths** (S). Remove the suppression in `saveIfOpen` (:649) and
+      *Status after package I*: the outgoing half is done — `eol()` is declared
+      at `document/open` and `text` is sent raw. The "sixth site becomes the
+      EOL-aware conversion when applying" is **obsolete**: the service process
+      converts the text it inserts to the EOL we declared at open, so the apply
+      path must not touch it. What is left is `EditorManager:630`, which
+      normalizes incoming *saved file bytes* before comparing them to the
+      buffer — for a CRLF file the buffer holds `\r\n` too, so the comparison
+      can differ spuriously and rewrite the whole buffer to LF. Needs the CRLF
+      counter-check in Verification step 4 to pin down before changing.
+- [x] **G — Save paths** (S). Remove the suppression in `saveIfOpen` (:649) and
       `acceptRemoteSave` (:681-697): a `document.set(...)` is a real buffer change
       the service process must learn about. Keep the "only if different" guard.
-- [ ] **H — Test harness** (M, blocks I), in `org.eclipse.oct.tests.ui`.
+- [x] **H — Test harness** (M, blocks I), in `org.eclipse.oct.tests.ui`.
       `TestOCTMessageHandler` needs a new
       shape: record the params, delegate to `super`, and tee the **answer** —
       today's `void` + `super` tee does not carry to requests. Add `errors()` so a
       service-side failure fails a test instead of only appearing in a log. Add
-      `support/HeadlessDocuments`: path → a real `VersionedDocument` over a plain
+      `support/HeadlessDocuments`: path -> a real `VersionedDocument` over a plain
       `Document`, registered with the handler, so a guest answers with
       **production logic** and without a workbench. That replaces the by-hand
-      `openDocument` workaround and removes the open → await → open-again dance in
+      `openDocument` workaround and removes the open -> await -> open-again dance in
       `EditorAdoptionTest:121-138`, since `document/open` is now a request whose
       answer means "shared". A `RecordingSender` decorator observes outbound
       traffic, which `documentUpdates()` can no longer do (it is fed by an inbound
       override, and `didChange` goes the other way).
-- [ ] **I — Rework the integration tests** (M), in `org.eclipse.oct.tests.ui`.
+- [x] **I — Rework the integration tests** (M), in `org.eclipse.oct.tests.ui`.
       `AwarenessSmokeTest` becomes a
       protocol test; `EditorManagerSyncTest` and `EditorAdoptionTest` keep their
       intent (a real keystroke reaches the other peer live) with versioned
@@ -237,9 +248,10 @@ hop itself (`Display.asyncExec`'s FIFO ordering) — only the full
       `baseVersion`. Thin out `TestSync`: `tryApplyInserts` moves into production
       (it is exactly what `applyEdit` must do), `isWholeDocumentReplace` and
       `awaitIncrementalUpdate` go, `awaitDocumentContent` stays.
-- [ ] **J — Docs and ADR** (M), see below.
-- [ ] **K — After the upstream merge** (XS): point `env.OCT_REF` back at a release
-      tag and update `AGENTS.md` accordingly.
+- [x] **J — Docs and ADR** (M), see below.
+- [x] **K — After the upstream merge** (XS): point `env.OCT_REF` back at a release
+      tag and update `AGENTS.md` accordingly. Done 2026-12-04: upstream released
+      `service-process-v0.4.0` with this protocol, and both checkouts now pin it.
 
 ## What gets deleted
 
@@ -256,11 +268,11 @@ hop itself (`Display.asyncExec`'s FIFO ordering) — only the full
 
 - **New `docs/adr/0004-client-owned-document-versions.md`**, recording: the
   client-owned version counter per *document* rather than per editor; the
-  reader-thread → `asyncExec` → answer model (never `syncExec`, never
+  reader-thread -> `asyncExec` -> answer model (never `syncExec`, never
   `supplyAsync`) as an extension of ADR-0003; the workbench-free core class for
   headless testability; **reject rather than clamp**; EOL declared at open with
   buffers never normalized; one editor per path with a refCount seam.
-- **`docs/adr/0002-seed-confirmation-gate-with-timeout-fallback.md`** →
+- **`docs/adr/0002-seed-confirmation-gate-with-timeout-fallback.md`** ->
   `status: superseded by ADR-0004`. Its own revisit clause has fired.
 - **`org.eclipse.oct/docs/sync-and-save-lifecycle.md`**: the outgoing table needs
   a Kind column (notification vs. request), and a **third table** for "inbound
@@ -332,7 +344,7 @@ what is missing is peer annotations in the second pane. The `refCount` in
   protocol removes. Reviewed the upstream PR `jiden/improve-service-process-sync`
   on the way; two findings from that review (an unhandled rejection in
   `editor.onOpen`, and silently dropped edits for a path never opened) were fixed
-  upstream by making the client→service `document/*` messages requests — which is
+  upstream by making the client->service `document/*` messages requests — which is
   why this plan targets requests rather than the notifications the upstream exec
   plan's own message table still shows.
 - 2026-12-04: Manual two-peer test with steps A/B/D/E already implemented was successful.
@@ -389,3 +401,46 @@ what is missing is peer annotations in the second pane. The `refCount` in
   own ordering is, which is what package C's acceptance criterion actually
   needed. A/B/C/D/E checked off: all compile together (`mvn -pl org.eclipse.oct
   install` green) and C's suite now directly exercises B's conformance rules.
+- 2026-12-04: Packages H, I, J and K done; **`mvn clean verify` is green** —
+  116 headless + 35 integration tests, against upstream's released
+  `service-process-v0.4.0` (which the CI pin and the sibling checkout now both
+  name, closing package K).
+  *Harness (H)*: new `support/HeadlessDocuments` gives a peer without a
+  workbench the production document stack (`DocumentRegistry` +
+  `VersionedDocument` + `OCTDocumentSender`) over plain buffers, serialized on
+  one dedicated thread — the headless stand-in for the UI thread that
+  `VersionedDocument` requires, and the only way a guest `TestPeer` can take
+  part in document sync at all (without a `CollaborationInstance` the
+  inherited handler answers every `applyEdit` with `notOpen`).
+  `TestOCTMessageHandler` now records inbound `applyEdit`/`getBuffer` *and*
+  answers them, and records `error` notifications. `TestSync` lost
+  `awaitIncrementalUpdate`/`isWholeDocumentReplace`/`tryApplyInserts` and
+  gained UI-event pumping in every wait — mandatory now, since under the UI
+  harness the test thread *is* the UI thread, and a sleeping poll starves the
+  very thread a peer needs to apply its inbound edits.
+  *Tests (I)*: `AwarenessSmokeTest` became `DocumentProtocolSmokeTest` (6
+  cases, both directions, selections, and the versioned round trip);
+  `EditorManagerSyncTest`/`EditorAdoptionTest` keep their intent but now
+  assert on the guest's *own buffer*, moved by a real inbound `applyEdit`
+  through production code, instead of on a notification payload. The old
+  "is this a delta or a whole-document reconcile" heuristic is replaced by a
+  sharper one: **no `document/getBuffer` may arrive**, since the service
+  process only sends it to recover a client that broke a protocol rule.
+  `EditorAdoptionTest` also lost its open -> await -> open-again dance.
+  *Two things that looked like bugs and were not*: a `HandshakeTest` failure
+  (no peer annotation rendered) was the test pumping the UI once before
+  `EditorManager` had queued its render — now a bounded poll; and a
+  `Buffer ... never converged on 'HELLO WORLD!' (last seen: 'iHELLO WORLD!')`
+  was a stray keystroke landing in the focused PDE test workbench, which did
+  not reproduce.
+  *Docs (J)*: new ADR-0004 (client-owned versions, reject-rather-than-clamp,
+  reader-thread -> asyncExec -> answer, workbench-free core, EOL at open);
+  ADR-0002 marked superseded with a pointer; `sync-and-save-lifecycle.md`
+  rewritten — outgoing table gained a Kind column, and a **third table** for
+  the two inbound requests we must answer; `ARCHITECTURE.md` gained the
+  version-ownership invariant; `AGENTS.md`/`README.md` follow the module split
+  and the new pin; `BACKLOG.md` gained the split-view item.
+  Still open: **F** — the outgoing half is done, but `EditorManager:630` still
+  normalizes incoming saved bytes before comparing them to the buffer, which
+  is suspicious for a CRLF file; needs Verification step 4 (the CRLF
+  counter-check) before touching.

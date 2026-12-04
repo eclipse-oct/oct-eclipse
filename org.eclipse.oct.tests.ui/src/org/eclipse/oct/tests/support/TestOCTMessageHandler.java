@@ -20,11 +20,15 @@ import java.util.logging.Logger;
 
 import org.eclipse.oct.internal.CollaborationInstance;
 import org.eclipse.oct.internal.rpc.OCTMessageHandler;
+import org.eclipse.oct.protocol.ApplyEditParams;
+import org.eclipse.oct.protocol.ApplyEditResult;
 import org.eclipse.oct.protocol.AuthMetadata;
 import org.eclipse.oct.protocol.ClientTextSelection;
+import org.eclipse.oct.protocol.DocumentBuffer;
+import org.eclipse.oct.protocol.GetBufferParams;
 import org.eclipse.oct.protocol.InitData;
+import org.eclipse.oct.protocol.InternalError;
 import org.eclipse.oct.protocol.Peer;
-import org.eclipse.oct.protocol.TextDocumentInsert;
 import org.eclipse.oct.protocol.User;
 import org.eclipse.oct.util.EventEmitter;
 
@@ -47,6 +51,12 @@ import org.eclipse.oct.util.EventEmitter;
  * inherited unchanged so tests exercise the real production dispatch paths.
  * Tests can observe reception via {@link #initFuture()} and
  * {@link #latestPeer()}.
+ *
+ * <p>Inbound {@code document/applyEdit} and {@code document/getBuffer} are
+ * requests, not notifications, so recording them means recording the
+ * <em>answer</em> too: either the inherited production path (a peer with a
+ * real {@code CollaborationInstance} behind it) or, for a peer without one,
+ * the {@link HeadlessDocuments} installed through {@link #setDocuments}.
  */
 public class TestOCTMessageHandler extends OCTMessageHandler {
 
@@ -58,22 +68,27 @@ public class TestOCTMessageHandler extends OCTMessageHandler {
 	private final CompletableFuture<InitData> initFuture = new CompletableFuture<>();
 	private final AtomicReference<Peer> latestPeer = new AtomicReference<>();
 	private final CompletableFuture<TextSelectionEvent> firstTextSelection = new CompletableFuture<>();
-	private final CompletableFuture<DocumentUpdateEvent> firstDocumentUpdate = new CompletableFuture<>();
 	private final CompletableFuture<String> firstEditorOpened = new CompletableFuture<>();
 	private final CompletableFuture<Peer> firstPeerLeft = new CompletableFuture<>();
+
+	/** Every inbound {@code document/applyEdit}, in arrival order. */
+	private final List<ApplyEditParams> applyEdits = new CopyOnWriteArrayList<>();
 	/**
-	 * Every {@code awareness/updateDocument} received, in arrival order. A peer
-	 * that's already watching a path (e.g. because it seeded it, or a prior
-	 * openDocument/updateDocument call registered its own
-	 * YjsNormalizedTextDocument wrapper — see {@code CollaborationInstance
-	 * .getNormalizedDocument} in open-collaboration-service-process) can receive
-	 * several updates before the one a test actually cares about (e.g. the
-	 * initial content seed arrives before a live edit sent moments later), so
-	 * {@link #firstDocumentUpdate()} alone isn't always the right assertion
-	 * target — use this list (or {@code TestSync.awaitDocumentUpdate}) to find a
-	 * specific one.
+	 * Every inbound {@code document/getBuffer}, in arrival order. The service
+	 * process only sends these to recover from a client that broke a protocol
+	 * rule or stopped answering, so an empty list is itself an assertion worth
+	 * making: anything in here means this peer misbehaved.
 	 */
-	private final List<DocumentUpdateEvent> documentUpdates = new CopyOnWriteArrayList<>();
+	private final List<GetBufferParams> getBuffers = new CopyOnWriteArrayList<>();
+	/** Every {@code error} notification the service process reported. */
+	private final List<InternalError> errors = new CopyOnWriteArrayList<>();
+
+	/**
+	 * Answers inbound document requests for a peer with no workbench behind it;
+	 * {@code null} for a peer that has a real {@code CollaborationInstance}
+	 * (then the inherited production path answers instead).
+	 */
+	private volatile HeadlessDocuments documents;
 
 	public TestOCTMessageHandler(String serverUrl, EventEmitter<CollaborationInstance> onSessionCreated,
 			String username) {
@@ -102,14 +117,28 @@ public class TestOCTMessageHandler extends OCTMessageHandler {
 		return firstTextSelection;
 	}
 
-	/** Completes on the first {@code awareness/updateDocument} received. */
-	public CompletableFuture<DocumentUpdateEvent> firstDocumentUpdate() {
-		return firstDocumentUpdate;
+	/** Installs the stack that answers inbound document requests headlessly. */
+	public void setDocuments(HeadlessDocuments documents) {
+		this.documents = documents;
 	}
 
-	/** Every {@code awareness/updateDocument} received so far, in arrival order. */
-	public List<DocumentUpdateEvent> documentUpdates() {
-		return documentUpdates;
+	/** Every inbound {@code document/applyEdit} received so far, in arrival order. */
+	public List<ApplyEditParams> applyEdits() {
+		return applyEdits;
+	}
+
+	/**
+	 * Every inbound {@code document/getBuffer} received so far. Non-empty means
+	 * the service process had to recover this peer's buffer — i.e. the client
+	 * broke a protocol rule.
+	 */
+	public List<GetBufferParams> getBuffers() {
+		return getBuffers;
+	}
+
+	/** Every {@code error} the service process reported, in arrival order. */
+	public List<InternalError> errors() {
+		return errors;
 	}
 
 	/** Completes on the first {@code editorOpened} received. */
@@ -166,25 +195,41 @@ public class TestOCTMessageHandler extends OCTMessageHandler {
 	}
 
 	@Override
-	public void updateDocument(String url, TextDocumentInsert[] updates) {
-		DocumentUpdateEvent event = new DocumentUpdateEvent(url, updates);
-		documentUpdates.add(event);
-		firstDocumentUpdate.complete(event);
-		super.updateDocument(url, updates);
-	}
-
-	@Override
 	public void editorOpened(String documentPath, String peerId) {
 		firstEditorOpened.complete(documentPath);
 		super.editorOpened(documentPath, peerId);
 	}
 
+	@Override
+	public void error(InternalError error) {
+		errors.add(error);
+		super.error(error);
+	}
+
+	/**
+	 * Records the request, then answers it — tee'ing the <em>answer</em> rather
+	 * than only the parameters, because the service process acts on what it gets
+	 * back here: a wrong {@code notOpen} silently stops that document syncing
+	 * for the rest of the session.
+	 */
+	@Override
+	public CompletableFuture<ApplyEditResult> applyEdit(ApplyEditParams params) {
+		applyEdits.add(params);
+		HeadlessDocuments headless = documents;
+		return headless != null ? headless.applyEdit(params) : super.applyEdit(params);
+	}
+
+	/** See {@link #applyEdit}. */
+	@Override
+	public CompletableFuture<DocumentBuffer> getBuffer(GetBufferParams params) {
+		getBuffers.add(params);
+		HeadlessDocuments headless = documents;
+		return headless != null ? headless.getBuffer(params) : super.getBuffer(params);
+	}
+
 	// ---- Event records ----
 
 	public record TextSelectionEvent(String path, ClientTextSelection[] selections) {
-	}
-
-	public record DocumentUpdateEvent(String path, TextDocumentInsert[] updates) {
 	}
 
 	// ---- HTTP helper ----

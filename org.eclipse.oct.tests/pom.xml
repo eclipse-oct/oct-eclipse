@@ -39,6 +39,14 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
+                <configuration>
+                    <!-- The tests live in the PDE-conventional src/ (what this
+                         module's build.properties and .classpath declare, and what
+                         the IDE keeps them at), so Tycho compiles them with the
+                         bundle's own sources into target/classes rather than into
+                         target/test-classes, where Surefire would look by default. -->
+                    <testClassesDirectory>${project.build.outputDirectory}</testClassesDirectory>
+                </configuration>
                 <dependencies>
                     <dependency>
                         <groupId>org.apache.maven.surefire</groupId>

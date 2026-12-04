@@ -81,9 +81,13 @@ mvn -pl org.eclipse.oct.tests.ui -am -Dtycho.mode=maven integration-test -Dtest=
   Node single-executable bundle can only be built on the platform it targets,
   and an update site built on one runner alone would ship a binary that is
   unusable everywhere else. It checks this repo and `open-collaboration-tools`
-  out as siblings, pinned to that project's **`v0.3.1`** tag — both checkouts
-  (the `binaries` matrix and `build`) must name the same ref, or the executable
-  and the test server come from different protocol versions. It used to track
+  out as siblings, pinned to that project's **`service-process-v0.4.0`** tag —
+  both checkouts (the `binaries` matrix and `build`) must name the same ref, or
+  the executable and the test server come from different protocol versions.
+  That tag is the first release carrying the versioned `document/*` protocol;
+  anything older answers `document/open` with "missing target" and silently
+  stops syncing (which is how a stale locally-built binary shows up, see
+  `VersionedDocument`'s detach warning). It used to track
   `main`, which turned PRs red for upstream commits nobody here made: the
   `diffText` rewrite in upstream `9d65d50` recomputes every edit as a
   whole-buffer diff instead of forwarding reported offsets, which broke three
@@ -163,13 +167,15 @@ mvn -pl org.eclipse.oct.tests.ui -am -Dtycho.mode=maven integration-test -Dtest=
   process boundary, host/guest roles, invariants.
 - [docs/adr/](docs/adr/) — do not contradict accepted ADRs: ADR-0001 (native
   service-process bridge instead of a Java protocol reimplementation),
-  ADR-0002 (gate outgoing edits on seed confirmation, with a timeout
-  fallback), ADR-0003 (all UI dispatch through `UIThread`, explicit
-  cross-thread publication).
+  ADR-0003 (all UI dispatch through `UIThread`, explicit cross-thread
+  publication), ADR-0004 (client-owned document versions; reject rather than
+  clamp an edit that no longer fits). ADR-0002 (seed-confirmation gate) is
+  **superseded by ADR-0004** — kept only for the reasoning that preceded the
+  version counter.
 - [docs/exec-plans/](docs/exec-plans/active/) — multi-session work; move to
   `completed/` when done.
 - [org.eclipse.oct/docs/sync-and-save-lifecycle.md](org.eclipse.oct/docs/sync-and-save-lifecycle.md)
-  — editor/file sync trigger→RPC→handler tables, save-path behavior.
+  — editor/file sync trigger->RPC->handler tables, save-path behavior.
 - [docs/BACKLOG.md](docs/BACKLOG.md) — known minor issues not actively being
   worked on.
 - [README.md](README.md) — human-facing PDE import / "Run As Eclipse
