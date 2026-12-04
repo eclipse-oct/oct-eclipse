@@ -22,6 +22,36 @@ gives that the other side lost track of it).
 | Disk change (host only) — save, create, delete, rename | `WorkspaceChangeListener.resourceChanged` (only for hosted projects) | `fileSystem/change` broadcast | notification |
 | Guest saves a file | `OctFileStore.openOutputStream().close()` (fired by Eclipse's normal save lifecycle on the linked `oct://` resource) | `fileSystem/writeFile` -> host | request |
 
+## Line endings
+
+Declared once, then never touched again. `document/open` carries the buffer's
+own delimiter as `eol` (`VersionedDocument.eol()`, clamped by
+`LineEndings.clamp` to the `\n` or `\r\n` the protocol can express — Eclipse's
+third legal delimiter, a lone `\r`, is declared as `\n`). From there the
+service process keeps a `\n`-normalized shadow of the shared document and
+converts in both directions: it normalizes what we report and rewrites what it
+sends us into the delimiter we declared.
+
+So everything between the buffer and the wire is line-ending transparent, and
+has to stay that way:
+
+- offsets we report count a `\r\n` as the two UTF-16 units it is in our buffer;
+- `text` goes out raw, and an inbound `applyEdit`'s text is applied verbatim;
+- two peers on the same CRLF file legitimately hold *different* strings — the
+  same lines, each under its own delimiter.
+
+The one place that still has to reason about delimiters is `saveIfOpen`, which
+compares bytes someone else wrote against the buffer we have open on them.
+That comparison goes through `LineEndings.sameText`, i.e. it ignores
+delimiters: the two sides have separate histories and can legitimately end up
+with the same text under different ones, and "replace the buffer" is far too
+blunt an answer to that — it rewrites every line of the file and reports the
+conversion to every peer as a genuine edit. Normalizing the incoming bytes
+first (which this did until the versioned protocol) made exactly that happen on
+every save of a CRLF file. `org.eclipse.oct.tests`'
+`LineEndingsTest`/`VersionedDocumentTest.CrlfBuffers` and
+`org.eclipse.oct.tests.ui`' `CrlfSyncTest` pin this down.
+
 ## Inbound requests we must answer (peers -> Eclipse)
 
 These are the two messages where an answer is part of the protocol, not just

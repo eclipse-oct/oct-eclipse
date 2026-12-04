@@ -16,6 +16,7 @@ import java.util.function.Supplier;
 
 import org.eclipse.jface.text.BadLocationException;
 import org.eclipse.jface.text.Document;
+import org.eclipse.jface.text.TextUtilities;
 import org.eclipse.oct.editor.DocumentRegistry;
 import org.eclipse.oct.editor.OCTDocumentSender;
 import org.eclipse.oct.editor.VersionedDocument;
@@ -29,6 +30,7 @@ import org.eclipse.oct.protocol.DidChangeTextSelectionParams;
 import org.eclipse.oct.protocol.DocumentBuffer;
 import org.eclipse.oct.protocol.GetBufferParams;
 import org.eclipse.oct.protocol.OpenTextDocumentParams;
+import org.eclipse.oct.util.LineEndings;
 
 /**
  * The versioned document stack of a peer that has no workbench — built from
@@ -134,6 +136,19 @@ public final class HeadlessDocuments implements AutoCloseable {
 			VersionedDocument document = registry.get(path);
 			return document != null ? document.version() : -1;
 		});
+	}
+
+	/**
+	 * The line ending this peer declared for {@code path} at
+	 * {@code document/open} — which, for a buffer created from {@code ""}, is
+	 * whatever the platform running the test uses. A test that asserts on text
+	 * this peer received has to build its expectation with this rather than
+	 * hardcode one: the service process converts every edit it sends into the
+	 * receiver's own delimiter, so two peers of a CRLF file legitimately hold
+	 * the same lines under different ones.
+	 */
+	public String eol(String path) {
+		return onDocumentThread(() -> LineEndings.clamp(TextUtilities.getDefaultLineDelimiter(buffer(path))));
 	}
 
 	/**

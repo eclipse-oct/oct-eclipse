@@ -22,7 +22,8 @@ mvn -pl org.eclipse.oct.tests.ui -am -Dtycho.mode=maven integration-test -Dtest=
 
 - There is no separate lint/typecheck command — `mvn clean verify` (Tycho
   compiler + PDE manifest checks) is the full verification, and it currently
-  passes cleanly on a fresh checkout (verified 2026-09-25, 103/103 tests).
+  passes cleanly on a fresh checkout (verified 2026-12-04, 164/164 tests — 126
+  headless in `org.eclipse.oct.tests`, 38 in `org.eclipse.oct.tests.ui`).
 - Two test modules, split by whether they need a real workbench.
   `org.eclipse.oct.tests` holds headless conformance tests for classes kept
   deliberately workbench-free (e.g. `VersionedDocument`): a fragment of
@@ -172,8 +173,11 @@ mvn -pl org.eclipse.oct.tests.ui -am -Dtycho.mode=maven integration-test -Dtest=
   clamp an edit that no longer fits). ADR-0002 (seed-confirmation gate) is
   **superseded by ADR-0004** — kept only for the reasoning that preceded the
   version counter.
-- [docs/exec-plans/](docs/exec-plans/active/) — multi-session work; move to
-  `completed/` when done.
+- [docs/exec-plans/](docs/exec-plans/) — multi-session work:
+  [active/](docs/exec-plans/active/) is in progress,
+  [completed/](docs/exec-plans/completed/) is kept for the reasoning and the
+  progress log, not as a description of how things work today — read `docs/`
+  and the ADRs for that.
 - [org.eclipse.oct/docs/sync-and-save-lifecycle.md](org.eclipse.oct/docs/sync-and-save-lifecycle.md)
   — editor/file sync trigger->RPC->handler tables, save-path behavior.
 - [docs/BACKLOG.md](docs/BACKLOG.md) — known minor issues not actively being

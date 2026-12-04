@@ -32,6 +32,7 @@ import org.eclipse.oct.protocol.DocumentBuffer;
 import org.eclipse.oct.protocol.GetBufferParams;
 import org.eclipse.oct.ui.PeerColors;
 import org.eclipse.oct.util.EventEmitter;
+import org.eclipse.oct.util.LineEndings;
 import org.eclipse.oct.util.OctPaths;
 import org.eclipse.oct.util.UIThread;
 import org.eclipse.ui.IEditorDescriptor;
@@ -626,9 +627,15 @@ public class EditorManager implements IPartListener2 {
 			// replace it if the incoming content actually differs. Reported like
 			// any other change of the buffer — a save that changes the text is a
 			// real version bump the service process must learn about.
+			//
+			// Compared line-ending agnostically, and set verbatim when it really
+			// did change: normalizing the incoming bytes first (as this did) made
+			// every save of a CRLF file look like a change, so the whole buffer
+			// was rewritten to LF and that conversion then went out to every peer
+			// as a genuine edit.
 			if (content != null) {
-				String incoming = new String(content, StandardCharsets.UTF_8).replace("\r\n", "\n");
-				if (!incoming.equals(state.document().get())) {
+				String incoming = new String(content, StandardCharsets.UTF_8);
+				if (!LineEndings.sameText(incoming, state.document().get())) {
 					state.document().set(incoming);
 				}
 			}

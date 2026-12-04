@@ -28,6 +28,7 @@ import org.eclipse.oct.protocol.DocumentBuffer;
 import org.eclipse.oct.protocol.GetBufferParams;
 import org.eclipse.oct.protocol.OpenTextDocumentParams;
 import org.eclipse.oct.protocol.TextDocumentInsert;
+import org.eclipse.oct.util.LineEndings;
 
 /**
  * The client side of the versioned document protocol ("Document
@@ -285,9 +286,9 @@ public class VersionedDocument implements IDocumentListener {
 	/** The line ending to declare at {@code document/open}; `\n` if undeterminable. */
 	private String eol() {
 		try {
-			return "\r\n".equals(TextUtilities.getDefaultLineDelimiter(document)) ? "\r\n" : "\n";
+			return LineEndings.clamp(TextUtilities.getDefaultLineDelimiter(document));
 		} catch (Exception e) {
-			return "\n";
+			return LineEndings.LF;
 		}
 	}
 

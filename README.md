@@ -63,7 +63,7 @@ oct-eclipse/
         editor/       EditorManager, VersionedDocument, DocumentRegistry, PeerAnnotation, drawing strategies
         ui/           SessionView, StatusBarContribution, command handlers
         prefs/        OCTSettings, OCTPreferencePage
-        util/         EventEmitter, OctPaths
+        util/         EventEmitter, OctPaths, LineEndings, UIThread
         internal/
           rpc/        ServiceProcess, adapters, OCTService, FileSystemService, handlers
           fs/         OctFileSystem (EFS guest), WorkspaceFileSystemService (host)

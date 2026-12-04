@@ -1,6 +1,9 @@
 # Exec plan: Migrate to the versioned document protocol (OCT 0.4.0)
 
-- **Status**: active
+- **Status**: completed 2026-12-04. All of A-K done, all acceptance criteria
+  met, `mvn clean verify` green (164/164 tests). The one thing not re-run since
+  the test rework is Verification step 3, the manual two-peer concurrent-typing
+  check — steps 1, 2 and 4 are covered by the suite.
 - **Goal**: Replace the unversioned `awareness/*` document messages with the
   versioned `document/*` protocol, so that Eclipse becomes a fully supported
   `TextDocumentAdapter` for `YjsTextDocumentSync` — a remote edit that races
@@ -205,7 +208,7 @@ hop itself (`Display.asyncExec`'s FIFO ordering) — only the full
       *Risk*: a future that is never completed hangs the service process.
 - [x] **E — Rewire `EditorManager` / `TrackedEditor`, delete the obsolete classes**
       (M). *Risk*: a leftover echo guard swallows a real version bump.
-- [ ] **F — EOL and de-normalization sweep** (S, partly done). Send `eol` from
+- [x] **F — EOL and de-normalization sweep** (S, partly done). Send `eol` from
       `TextUtilities.getDefaultLineDelimiter(document)`, clamped to `\n` or
       `\r\n`; send `text` **raw**, since offsets are UTF-16 units of our own
       buffer. Five of the six `replace("\r\n", "\n")` sites disappear; the sixth
@@ -213,15 +216,20 @@ hop itself (`Display.asyncExec`'s FIFO ordering) — only the full
       also fixes `seedFromEditor` sending raw text while comparing a normalized
       copy — which is why a CRLF buffer can never confirm its seed today and
       always burns the full 10-second timeout.
-      *Status after package I*: the outgoing half is done — `eol()` is declared
-      at `document/open` and `text` is sent raw. The "sixth site becomes the
-      EOL-aware conversion when applying" is **obsolete**: the service process
-      converts the text it inserts to the EOL we declared at open, so the apply
-      path must not touch it. What is left is `EditorManager:630`, which
-      normalizes incoming *saved file bytes* before comparing them to the
-      buffer — for a CRLF file the buffer holds `\r\n` too, so the comparison
-      can differ spuriously and rewrite the whole buffer to LF. Needs the CRLF
-      counter-check in Verification step 4 to pin down before changing.
+      *Done.* The "sixth site becomes the EOL-aware conversion when applying"
+      turned out **obsolete**: the service process converts the text it inserts
+      to the EOL we declared at open, so the apply path must not touch it. The
+      last site was `EditorManager:630`, which normalized incoming *saved file
+      bytes* before comparing them to the buffer — for a CRLF file the buffer
+      holds `\r\n` too, so every save looked like a change, rewrote the whole
+      buffer to LF, and (since package G lifted the suppression) reported that
+      conversion to every peer as a genuine edit. It now decodes without
+      normalizing and compares through the new `LineEndings.sameText`, which
+      ignores delimiters on *both* sides: the bytes and the buffer have
+      separate histories and may legitimately differ only in their delimiter,
+      and replacing a whole buffer is much too blunt an answer to that.
+      `LineEndings` also owns the `\n`/`\r\n` clamp `VersionedDocument.eol()`
+      used to inline.
 - [x] **G — Save paths** (S). Remove the suppression in `saveIfOpen` (:649) and
       `acceptRemoteSave` (:681-697): a `document.set(...)` is a real buffer change
       the service process must learn about. Keep the "only if different" guard.
@@ -314,8 +322,12 @@ mvn -pl org.eclipse.oct.tests.ui -am -Dtycho.mode=maven integration-test -Dtest=
    typed, with no duplication and no jumping cursors. Then check the service
    process stderr for recovery messages — **any** of them means the client broke
    a protocol rule. Raise logging with `-Doct.tests.logLevel=FINE`.
-4. **CRLF counter-check**: repeat with a file using `\r\n` line endings, where
-   offsets and `eol` are most likely to drift apart.
+4. **CRLF counter-check** (package F) — now automated rather than manual, since
+   the failure is deterministic: `CrlfSyncTest` drives a `\r\n` file through a
+   real session, and `LineEndingsTest`/`VersionedDocumentTest.CrlfBuffers`
+   cover the rules headlessly. Verified to actually catch the bug by putting
+   the old `replace("\r\n", "\n")` back: two of the three `CrlfSyncTest` cases
+   fail, both passing again once it is removed.
 
 ## Residual risk
 
@@ -444,3 +456,30 @@ what is missing is peer annotations in the second pane. The `refCount` in
   normalizes incoming saved bytes before comparing them to the buffer, which
   is suspicious for a CRLF file; needs Verification step 4 (the CRLF
   counter-check) before touching.
+
+- **Package F — the suspicion confirmed, and it was worse than "spurious".**
+  The CRLF counter-check was run as an experiment rather than as a review:
+  write the tests first, watch them pass, then put the old
+  `replace("\r\n", "\n")` back and confirm they fail. They do — two of the
+  three `CrlfSyncTest` cases — so the check is worth something. The failure
+  mode on a CRLF file was that *every* peer-triggered save rewrote the whole
+  buffer to LF, and package G had just removed the suppression that used to
+  hide the result, so the conversion also went out to every peer as a real
+  edit. The fix is `LineEndings.sameText`: compare delimiter-agnostically on
+  both sides, then set the bytes verbatim if the text really did change.
+  Comparing raw would have been the smaller change but keeps the same shape of
+  bug, just pointing the other way (an LF buffer rewritten to CRLF) whenever
+  the two sides' delimiters legitimately disagree.
+  *What `oct-intellij` says*: it has the same `replace("\r\n", "\n")` in
+  `DocumentSyncManager.applyEditNow` — but there it is correct and must stay.
+  An IntelliJ `Document` always holds `\n` (the file's real separator lives in
+  file properties), which is why that client declares `eol: "\n"`
+  unconditionally. Eclipse is the opposite: an `IDocument` keeps the file's own
+  delimiter, so the declaration has to follow the buffer and nothing may
+  normalize it. Same protocol, opposite obligation — worth remembering before
+  porting a fix between the two clients.
+  *Not touched, deliberately*: both remaining `new String(bytes, UTF_8)` sites
+  (`EditorManager:220` and `:630`) hardcode the charset. That is a real but
+  separate bug — see `BACKLOG.md` — and fixing it blind, without knowing what
+  encoding the host actually put on the wire, risks trading a line-ending
+  corruption for a character one.

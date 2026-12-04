@@ -236,6 +236,75 @@ class VersionedDocumentTest {
 		}
 	}
 
+	/**
+	 * The exec plan's package F. Nothing between the buffer and the wire may
+	 * normalize line endings: the delimiter is declared once at
+	 * {@code document/open} and the service process converts in both directions
+	 * from there, so a {@code \r\n} buffer must stay {@code \r\n} throughout —
+	 * and its offsets must keep counting a {@code \r\n} as the two UTF-16 units
+	 * it is.
+	 */
+	@Nested
+	@DisplayName("a CRLF buffer")
+	class CrlfBuffers {
+
+		private static final String CRLF_TEXT = "one\r\ntwo\r\nthree";
+
+		@BeforeEach
+		void useCrlfDocument() {
+			document = new Document(CRLF_TEXT);
+			versionedDocument = new VersionedDocument(PATH, document, sender, OPEN_ID);
+		}
+
+		@Test
+		@DisplayName("declares eol=\\r\\n at open and sends its text unnormalized")
+		void declaresCrlfAndSendsTextRaw() {
+			versionedDocument.open();
+
+			OpenTextDocumentParams params = sender.opens.get(0);
+			assertEquals("\r\n", params.eol);
+			assertEquals(CRLF_TEXT, params.text);
+		}
+
+		@Test
+		@DisplayName("reports a user edit at raw buffer offsets, counting \\r\\n as two")
+		void reportsRawOffsets() throws BadLocationException {
+			versionedDocument.open();
+
+			document.replace(10, 0, "X"); // "one\r\ntwo\r\n" is 10 units, so this is before "three"
+
+			TextDocumentInsert sent = sender.didChanges.get(0).changes[0];
+			assertEquals(10, sent.startOffset);
+			assertEquals("one\r\ntwo\r\nXthree", document.get());
+		}
+
+		@Test
+		@DisplayName("applies an inbound \\r\\n verbatim instead of normalizing it")
+		void appliesInboundCrlfVerbatim() {
+			versionedDocument.open();
+
+			// What the service process sends for a client that declared \r\n: it
+			// converted the shared document's \n back to our delimiter already.
+			ApplyEditResult result = versionedDocument.applyEdit(new ApplyEditParams(PATH, OPEN_ID, 0,
+					new TextDocumentInsert[] { new TextDocumentInsert(15, 15, "\r\nfour") }));
+
+			assertEquals(ApplyEditResultKind.applied, result.result);
+			assertEquals("one\r\ntwo\r\nthree\r\nfour", document.get());
+			// And is echoed back raw, so the mirror stays byte-identical to us.
+			assertEquals("\r\nfour", sender.didChanges.get(0).changes[0].text);
+		}
+
+		@Test
+		@DisplayName("answers getBuffer with the raw CRLF text")
+		void getBufferReturnsRawText() {
+			versionedDocument.open();
+
+			DocumentBuffer buffer = versionedDocument.getBuffer(new GetBufferParams(PATH, OPEN_ID));
+
+			assertEquals(CRLF_TEXT, buffer.text);
+		}
+	}
+
 	@Nested
 	@DisplayName("document/didChangeSelection")
 	class Selection {
