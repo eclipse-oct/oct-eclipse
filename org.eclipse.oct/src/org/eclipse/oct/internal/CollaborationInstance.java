@@ -8,6 +8,7 @@ import java.net.URI;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -90,6 +91,13 @@ public class CollaborationInstance {
 	private final Map<String, String> inboundWriteOrigins = new ConcurrentHashMap<>();
 	private final Map<String, long[]> lastPropagatedSave = new ConcurrentHashMap<>();
 
+	/**
+	 * Name and email of the guests whose {@code fileSystem/*} requests the host
+	 * refuses. Not the peer id: the server hands out a new one when a guest
+	 * rejoins with its old room token, and that needs no approval by the host.
+	 */
+	private final Set<String> blockedIdentities = ConcurrentHashMap.newKeySet();
+
 	public CollaborationInstance(BaseMessageHandler.BaseRemoteInterface remoteInterface, IProject project,
 			SessionData sessionData, boolean isHost, String serverUrl) {
 		this.remoteInterface = remoteInterface;
@@ -166,6 +174,46 @@ public class CollaborationInstance {
 			editorManager.forgetPeer(peer.id);
 		}
 		onPeersChanged.fire(null);
+	}
+
+	public boolean isBlocked(String peerId) {
+		Peer guest = findGuest(peerId);
+		return guest != null && blockedIdentities.contains(identityKey(guest));
+	}
+
+	/**
+	 * Host only. A blocked guest can no longer browse, read, save, create,
+	 * delete or rename files of the host. It stays in the session: the OCT
+	 * protocol has no way to remove a peer, so edits to documents that are
+	 * already shared still flow in both directions. The block applies to every
+	 * guest with the same name and email, including later rejoins.
+	 */
+	public void setBlocked(String peerId, boolean blocked) {
+		Peer guest = findGuest(peerId);
+		if (!isHost || guest == null) {
+			return;
+		}
+		String key = identityKey(guest);
+		boolean changed = blocked ? blockedIdentities.add(key) : blockedIdentities.remove(key);
+		if (changed) {
+			onPeersChanged.fire(null);
+		}
+	}
+
+	private Peer findGuest(String peerId) {
+		if (peerId == null) {
+			return null;
+		}
+		for (Peer guest : guests) {
+			if (peerId.equals(guest.id)) {
+				return guest;
+			}
+		}
+		return null;
+	}
+
+	private static String identityKey(Peer peer) {
+		return (peer.name != null ? peer.name : "") + '\u0000' + (peer.email != null ? peer.email : "");
 	}
 
 	/** Display name for a peer id (cursor name tag / session view). */
@@ -254,7 +302,7 @@ public class CollaborationInstance {
 		String exclude = inboundWriteOrigins.get(path);
 		FileContent payload = new FileContent(content);
 		for (Peer guest : guests) {
-			if (guest == null || guest.id == null || guest.id.equals(exclude)) {
+			if (guest == null || guest.id == null || guest.id.equals(exclude) || isBlocked(guest.id)) {
 				continue;
 			}
 			try {

@@ -7,6 +7,9 @@ package org.eclipse.oct.internal.rpc;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseError;
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
 import org.eclipse.lsp4j.jsonrpc.services.JsonNotification;
 import org.eclipse.lsp4j.jsonrpc.services.JsonRequest;
 import org.eclipse.lsp4j.jsonrpc.services.JsonSegment;
@@ -42,8 +45,21 @@ public class FileSystemMessageHandler extends BaseMessageHandler {
 		return (WorkspaceFileSystemService) collaborationInstance.getWorkspaceFileSystem();
 	}
 
+	private boolean isBlocked(String origin) {
+		CollaborationInstance inst = collaborationInstance;
+		return inst != null && inst.isHost && inst.isBlocked(origin);
+	}
+
+	private static <T> CompletableFuture<T> blocked() {
+		return CompletableFuture.failedFuture(new ResponseErrorException(
+				new ResponseError(ResponseErrorCode.RequestFailed, "Blocked by the host", null)));
+	}
+
 	@JsonRequest
 	public CompletableFuture<FileSystemStat> stat(String path, String origin) {
+		if (isBlocked(origin)) {
+			return blocked();
+		}
 		WorkspaceFileSystemService wfs = getWfs();
 		if (wfs == null) {
 			return CompletableFuture.completedFuture(null);
@@ -53,6 +69,9 @@ public class FileSystemMessageHandler extends BaseMessageHandler {
 
 	@JsonRequest
 	public CompletableFuture<FileContent> readFile(String path, String origin) {
+		if (isBlocked(origin)) {
+			return blocked();
+		}
 		WorkspaceFileSystemService wfs = getWfs();
 		if (wfs == null) {
 			return CompletableFuture.completedFuture(null);
@@ -62,6 +81,9 @@ public class FileSystemMessageHandler extends BaseMessageHandler {
 
 	@JsonRequest
 	public CompletableFuture<Map<String, FileType>> readDir(String path, String origin) {
+		if (isBlocked(origin)) {
+			return blocked();
+		}
 		WorkspaceFileSystemService wfs = getWfs();
 		if (wfs == null) {
 			return CompletableFuture.completedFuture(Map.of());
@@ -71,6 +93,9 @@ public class FileSystemMessageHandler extends BaseMessageHandler {
 
 	@JsonRequest
 	public CompletableFuture<Void> mkdir(String path, String origin) {
+		if (isBlocked(origin)) {
+			return blocked();
+		}
 		WorkspaceFileSystemService wfs = getWfs();
 		if (wfs == null) {
 			return CompletableFuture.completedFuture(null);
@@ -82,6 +107,9 @@ public class FileSystemMessageHandler extends BaseMessageHandler {
 	public CompletableFuture<Void> writeFile(String path, FileContent content, String origin) {
 		if (collaborationInstance == null) {
 			return CompletableFuture.completedFuture(null);
+		}
+		if (isBlocked(origin)) {
+			return blocked();
 		}
 		EditorManager em = collaborationInstance.getEditorManager();
 		byte[] bytes = content != null ? content.content : null;
@@ -112,6 +140,9 @@ public class FileSystemMessageHandler extends BaseMessageHandler {
 
 	@JsonRequest
 	public CompletableFuture<Void> delete(String path, String origin) {
+		if (isBlocked(origin)) {
+			return blocked();
+		}
 		WorkspaceFileSystemService wfs = getWfs();
 		if (wfs == null) {
 			return CompletableFuture.completedFuture(null);
@@ -121,6 +152,9 @@ public class FileSystemMessageHandler extends BaseMessageHandler {
 
 	@JsonRequest
 	public CompletableFuture<Void> rename(String oldPath, String newPath, String origin) {
+		if (isBlocked(origin)) {
+			return blocked();
+		}
 		WorkspaceFileSystemService wfs = getWfs();
 		if (wfs == null) {
 			return CompletableFuture.completedFuture(null);

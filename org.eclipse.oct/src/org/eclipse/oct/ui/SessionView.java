@@ -19,7 +19,6 @@ import org.eclipse.jface.viewers.ArrayContentProvider;
 import org.eclipse.jface.viewers.ColumnLabelProvider;
 import org.eclipse.jface.viewers.ColumnViewerToolTipSupport;
 import org.eclipse.jface.viewers.ColumnWeightData;
-import org.eclipse.jface.viewers.IStructuredSelection;
 import org.eclipse.jface.viewers.TableViewer;
 import org.eclipse.jface.viewers.TableViewerColumn;
 import org.eclipse.oct.editor.EditorManager;
@@ -62,6 +61,7 @@ public class SessionView extends ViewPart {
 
 	private static final int ICON_SIZE = 16;
 	private static final int FILE_COLUMN = 2;
+	private static final int BLOCK_COLUMN = 4;
 
 	private Composite root;
 	private Composite emptyPage;
@@ -82,7 +82,7 @@ public class SessionView extends ViewPart {
 	private Runnable unsubscribeSessionClosed;
 	private final List<Runnable> presenceUnsubs = new ArrayList<>();
 
-	private record Participant(Peer peer, boolean self, boolean host, boolean canFollow) {
+	private record Participant(Peer peer, boolean self, boolean host, boolean canFollow, boolean canBlock) {
 	}
 
 	@Override
@@ -277,6 +277,36 @@ public class SessionView extends ViewPart {
 			}
 		});
 
+		TableViewerColumn blockCol = new TableViewerColumn(viewer, SWT.NONE);
+		blockCol.getColumn().setText("Block");
+		columns.setColumnData(blockCol.getColumn(), new ColumnWeightData(10, 48, true));
+		blockCol.setLabelProvider(new ColumnLabelProvider() {
+			@Override
+			public String getText(Object element) {
+				return "";
+			}
+
+			@Override
+			public Image getImage(Object element) {
+				Participant p = (Participant) element;
+				return p.canBlock() ? checkboxImage(isBlocked(p)) : null;
+			}
+
+			@Override
+			public String getToolTipText(Object element) {
+				Participant p = (Participant) element;
+				if (!p.canBlock()) {
+					return null;
+				}
+				if (isBlocked(p)) {
+					return "Unblock " + peerName(p.peer());
+				}
+				return "Block " + peerName(p.peer())
+						+ " from browsing, opening, saving, creating, deleting and renaming files.\n"
+						+ "They stay in the session and can still edit documents that are already shared.";
+			}
+		});
+
 		table.addListener(SWT.MouseDown, e -> {
 			TableItem item = table.getItem(new Point(e.x, e.y));
 			if (item == null || !(item.getData() instanceof Participant p)) {
@@ -286,6 +316,8 @@ public class SessionView extends ViewPart {
 				openWithEditor(p);
 			} else if (p.canFollow() && item.getBounds(3).contains(e.x, e.y)) {
 				toggleFollow(p);
+			} else if (p.canBlock() && item.getBounds(BLOCK_COLUMN).contains(e.x, e.y)) {
+				toggleBlock(p);
 			}
 		});
 		table.addListener(SWT.MouseMove, e -> {
@@ -293,12 +325,6 @@ public class SessionView extends ViewPart {
 			boolean overFileLink = item != null && item.getData() instanceof Participant p
 					&& peerFilePath(p) != null && item.getBounds(FILE_COLUMN).contains(e.x, e.y);
 			table.setCursor(overFileLink ? handCursor : null);
-		});
-		viewer.addDoubleClickListener(e -> {
-			if (e.getSelection() instanceof IStructuredSelection sel && sel.getFirstElement() instanceof Participant p
-					&& p.canFollow()) {
-				toggleFollow(p);
-			}
 		});
 	}
 
@@ -345,20 +371,20 @@ public class SessionView extends ViewPart {
 	private List<Participant> participants(CollaborationInstance instance) {
 		List<Participant> rows = new ArrayList<>();
 		if (instance.identity != null) {
-			rows.add(new Participant(instance.identity, true, instance.isHost, false));
+			rows.add(new Participant(instance.identity, true, instance.isHost, false, false));
 		} else {
 			Peer you = new Peer();
 			you.name = "You";
-			rows.add(new Participant(you, true, instance.isHost, false));
+			rows.add(new Participant(you, true, instance.isHost, false, false));
 		}
 		if (!instance.isHost && instance.host != null) {
-			rows.add(new Participant(instance.host, false, true, true));
+			rows.add(new Participant(instance.host, false, true, true, false));
 		}
 		for (Peer guest : instance.guests) {
 			if (instance.identity != null && guest.id.equals(instance.identity.id)) {
 				continue;
 			}
-			rows.add(new Participant(guest, false, false, true));
+			rows.add(new Participant(guest, false, false, true, instance.isHost));
 		}
 		return rows;
 	}
@@ -407,6 +433,19 @@ public class SessionView extends ViewPart {
 		CollaborationInstance inst = findActiveInstance(SessionService.getInstance());
 		return inst != null && inst.getEditorManager() != null && p.peer().id != null
 				&& p.peer().id.equals(inst.getEditorManager().getFollowingPeerId());
+	}
+
+	private void toggleBlock(Participant p) {
+		CollaborationInstance inst = findActiveInstance(SessionService.getInstance());
+		if (inst == null || !p.canBlock()) {
+			return;
+		}
+		inst.setBlocked(p.peer().id, !inst.isBlocked(p.peer().id));
+	}
+
+	private static boolean isBlocked(Participant p) {
+		CollaborationInstance inst = findActiveInstance(SessionService.getInstance());
+		return inst != null && inst.isBlocked(p.peer().id);
 	}
 
 	private void openWithEditor(Participant p) {
