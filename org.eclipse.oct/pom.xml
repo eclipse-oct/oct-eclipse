@@ -77,6 +77,7 @@
                                 </condition>
                                 <exec executable="${npm.executable}" dir="${oct.project.path}" failonerror="true">
                                     <arg value="install"/>
+                                    <arg value="--ignore-scripts"/>
                                 </exec>
                                 <!-- Every workspace, so the server bundle (needed by the
                                      integration tests) is up to date too. -->

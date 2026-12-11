@@ -1,0 +1,2 @@
+instructions.install = \
+  org.eclipse.equinox.p2.touchpoint.eclipse.chmod(targetDir:${artifact.location},targetFile:oct-bin/oct-service-process-darwin-arm64,permissions:+x);

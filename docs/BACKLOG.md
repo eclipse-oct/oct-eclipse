@@ -40,16 +40,25 @@ ADR. Pull an item out into its own exec plan in
   real bug if that field is ever read on the wire. The plugin does not
   currently track its own real peer id anywhere; wiring one through would be
   a small follow-up to `CollaborationInstance.initPeers`.
-- **Socket.IO disconnect-detection latency on an unconfigured OCT server is
-  ~30-45s.** When a peer's process is killed abruptly (vs. a clean
-  `room/closeSession`), the server only notices via its ping/pong heartbeat —
-  measured locally at ~30-35s, consistent with the default `pingInterval`
-  (25s) + `pingTimeout` (20s) upper bound of ~45s; other peers' `peerLeft`
-  notification is delayed by exactly that long (see
-  `HandshakeTest.guestDisconnectNotifiesHost`). Both values are now
-  configurable server-side via `OCT_PING_INTERVAL`/`OCT_PING_TIMEOUT`
-  ([open-collaboration-tools#220](https://github.com/eclipse-oct/open-collaboration-tools/pull/220),
-  not yet merged as of 2026-10-09) — once that lands, the test suite could set
-  both low to shorten this wait instead of eating the full default. The
-  defaults, and therefore this plugin's own latency against an unconfigured
-  server, stay unchanged either way.
+- **A peer whose process dies is only reported as left after ~30s.** When a
+  peer's process is killed abruptly (vs. a clean `room/closeSession`), its
+  socket closes at once, but the server's `Channel` keeps the peer for a
+  hardcoded 30s reconnect grace before it closes it and broadcasts
+  `room/left` — so other peers' `peerLeft` arrives that much later. Closing
+  Eclipse is not affected: `Activator.stop` sends `room/closeSession` first,
+  which `HandshakeTest.guestDisconnectNotifiesHost` covers. The
+  socket.io heartbeat (`OCT_PING_INTERVAL`/`OCT_PING_TIMEOUT`,
+  [open-collaboration-tools#220](https://github.com/eclipse-oct/open-collaboration-tools/pull/220))
+  only matters for a connection that drops without closing, e.g. lost network;
+  shortening it does not shorten this. Making the grace configurable upstream
+  would.
+- **Older service processes get the saved auth token on the command line**,
+  where any local user can read it with `ps`. From 0.4.1 on the binary also
+  reads `OCT_AUTH_TOKEN` and says so in `--help` (`(env: OCT_AUTH_TOKEN)`);
+  `ServiceProcess.startProcess` then uses the environment and falls back to
+  `--auth-token=` only for binaries without that marker. Planned as a breaking
+  change in service process 0.5.0: drop `--auth-token`, and have the binary
+  reject it with a fixed message — a plain unknown-option error would echo the
+  token to stderr, which `ServiceProcess` writes to the workspace log.
+  oct-intellij still always passes `--auth-token` (and sends
+  `--auth-token=null` when no token is stored).

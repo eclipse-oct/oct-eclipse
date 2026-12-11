@@ -223,22 +223,13 @@ class HandshakeTest {
 		assertFalse(beforeLeave.isEmpty(), "host must render the guest's selection before it disconnects");
 		assertTrue(beforeLeave.stream().allMatch(a -> guestPeerId.equals(a.getPeerId())));
 
-		// Simulate the guest disconnecting (e.g. closing Eclipse) by tearing down
-		// its service process: the underlying socket.io connection drops, the
-		// server's Peer.onDispose fires, and room-manager.leaveRoom() broadcasts
-		// "room/left" (relayed to the native client as "peerLeft") to the rest of
-		// the room — same effect as a graceful leave, just via a lost connection.
-		//
-		// Unlike a clean disconnect (explicit close frame), killing the process
-		// gives socket.io no TCP-level signal to react to immediately — it only
-		// notices via its ping/pong heartbeat once the peer stops responding,
-		// which by default can take up to ~45s (pingInterval 25s + pingTimeout
-		// 20s). Measured locally around ~30-35s, so the timeout below has margin
-		// above that rather than the tighter bounds used elsewhere in this suite.
-		guest.close();
+		// Closing Eclipse ends the session through Activator.stop ->
+		// SessionService.closeCurrentSession, which sends room/closeSession before
+		// tearing the service process down; the host learns it as peerLeft.
+		guest.leaveSession();
 		openPeers.remove(guest);
 
-		var left = host.firstPeerLeft().get(60, TimeUnit.SECONDS);
+		var left = host.firstPeerLeft().get(15, TimeUnit.SECONDS);
 		assertNotNull(left, "host must receive a peerLeft notification when its guest disconnects");
 		assertEquals(guestPeerId, left.id, "peerLeft must identify the peer that actually disconnected");
 

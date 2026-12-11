@@ -268,6 +268,12 @@ public final class TestPeer implements AutoCloseable {
 
 	// ---- Lifecycle ----
 
+	/** Leaves the session the way {@code SessionService.closeCurrentSession} does, e.g. when Eclipse closes. */
+	public void leaveSession() throws Exception {
+		octService().closeSession().get(5, TimeUnit.SECONDS);
+		close();
+	}
+
 	@Override
 	public void close() {
 		// Before the transport goes: document/close still has somewhere to go.

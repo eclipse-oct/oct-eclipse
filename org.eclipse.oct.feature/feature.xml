@@ -45,8 +45,7 @@
       download-size="0"
       install-size="0"
       version="0.0.0"
-      fragment="true"
-      unpack="false"/>
+      fragment="true"/>
 
    <plugin
       id="org.eclipse.oct.binary.win32.x86_64"
@@ -55,8 +54,7 @@
       download-size="0"
       install-size="0"
       version="0.0.0"
-      fragment="true"
-      unpack="false"/>
+      fragment="true"/>
 
    <plugin
       id="org.eclipse.oct.binary.macosx.aarch64"
@@ -65,7 +63,6 @@
       download-size="0"
       install-size="0"
       version="0.0.0"
-      fragment="true"
-      unpack="false"/>
+      fragment="true"/>
 
 </feature>

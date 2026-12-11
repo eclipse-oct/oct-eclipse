@@ -161,8 +161,34 @@ public final class OctTestServer {
 			throw new IllegalStateException(
 					"OCT server did not report '" + READY_MARKER + "' within " + STARTUP_TIMEOUT_SEC + "s");
 		}
+		// The server logs READY_MARKER right after calling listen(), before the port is bound
+		awaitHttp(p, TimeUnit.SECONDS.toNanos(STARTUP_TIMEOUT_SEC));
 		LOG.info("OCT server is ready at " + URL);
 		return new OctTestServer(p, recentOutput);
+	}
+
+	private static void awaitHttp(Process p, long timeoutNanos) throws InterruptedException {
+		long deadline = System.nanoTime() + timeoutNanos;
+		while (true) {
+			try {
+				java.net.HttpURLConnection c = (java.net.HttpURLConnection) java.net.URI.create(URL + "/api/meta")
+						.toURL().openConnection();
+				c.setConnectTimeout(1_000);
+				c.setReadTimeout(1_000);
+				int status = c.getResponseCode();
+				c.disconnect();
+				if (status == 200) {
+					return;
+				}
+			} catch (IOException notYet) {
+				// not accepting connections yet
+			}
+			if (!p.isAlive() || System.nanoTime() > deadline) {
+				p.destroyForcibly();
+				throw new IllegalStateException("OCT server never answered GET " + URL + "/api/meta");
+			}
+			Thread.sleep(50);
+		}
 	}
 
 	private static Path resolveServerScript() {

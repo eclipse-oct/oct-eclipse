@@ -5,21 +5,31 @@
 package org.eclipse.oct.internal.rpc;
 
 import java.io.IOException;
-import java.io.InputStream;
+import java.net.URISyntaxException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+import org.eclipse.core.runtime.FileLocator;
+import org.eclipse.core.runtime.IPath;
 import org.eclipse.core.runtime.Platform;
+import org.eclipse.core.runtime.URIUtil;
 import org.eclipse.lsp4j.jsonrpc.Launcher;
+import org.eclipse.oct.internal.Activator;
 import org.eclipse.oct.internal.auth.AuthenticationService;
+import org.osgi.framework.Bundle;
+import org.osgi.framework.FrameworkUtil;
 
 /**
  * Manages the oct-service-process executable lifecycle and the JSON-RPC
@@ -29,6 +39,17 @@ public class ServiceProcess implements AutoCloseable {
 
 	private static final Logger LOG = Logger.getLogger(ServiceProcess.class.getName());
 	private static final String EXECUTABLE_BASE = "oct-bin/oct-service-process";
+	/** An option name in a commander help line, e.g. {@code   -h, --help} or {@code   --client <client>}. */
+	private static final Pattern HELP_OPTION = Pattern.compile("(?m)^\\s+(?:-\\w,\\s*)?--([\\w-]+)");
+	/** An environment variable commander lists for an option; help wrapping may break the line after "env:". */
+	private static final Pattern HELP_ENV = Pattern.compile("\\(env:\\s+(\\w+)\\)");
+	private static final String AUTH_TOKEN_ENV = "OCT_AUTH_TOKEN";
+
+	/** Shared by every session: on macOS the first start of a newly written binary takes ~1.5s. */
+	private static Executable executable;
+
+	private record Executable(Path path, Set<String> options, Set<String> envVars) {
+	}
 
 	private final String serverUrl;
 	private final List<BaseMessageHandler> messageHandlers;
@@ -37,7 +58,6 @@ public class ServiceProcess implements AutoCloseable {
 	private volatile Process currentProcess;
 	private volatile Launcher<BaseMessageHandler.BaseRemoteInterface> jsonRpc;
 	private volatile boolean closing;
-	private Path executablePath;
 
 	public ServiceProcess(String serverUrl, List<BaseMessageHandler> messageHandlers) {
 		this(serverUrl, messageHandlers, () -> AuthenticationService.getInstance().getAuthToken(serverUrl));
@@ -46,7 +66,8 @@ public class ServiceProcess implements AutoCloseable {
 	/**
 	 * @param savedAuthTokenSupplier supplies a previously saved auth token (or
 	 *            {@code null}) for {@code serverUrl}, passed to the native
-	 *            process via {@code --auth-token}. The single-arg constructor
+	 *            process via {@code OCT_AUTH_TOKEN} (or {@code --auth-token}
+	 *            for binaries whose {@code --help} does not list it). The single-arg constructor
 	 *            defaults to {@link AuthenticationService#getAuthToken}, which
 	 *            touches Equinox secure storage and can trigger a master
 	 *            password prompt on first access. Callers that don't need a
@@ -72,21 +93,32 @@ public class ServiceProcess implements AutoCloseable {
 	}
 
 	private void startProcess() {
-		if (executablePath == null) {
-			try {
-				extractExecutable();
-			} catch (IOException e) {
-				LOG.log(Level.SEVERE, "Failed to extract OCT service executable", e);
-				return;
-			}
+		Executable exe;
+		try {
+			exe = executable();
+		} catch (IOException e) {
+			LOG.log(Level.SEVERE, "Failed to extract OCT service executable", e);
+			return;
 		}
 
 		try {
 			String savedAuthToken = savedAuthTokenSupplier.get();
-			String tokenArg = (savedAuthToken != null) ? savedAuthToken : "";
+			// Unlike the environment, a command line is readable by every local user
+			boolean tokenViaEnv = exe.envVars().contains(AUTH_TOKEN_ENV);
 
-			ProcessBuilder pb = new ProcessBuilder(executablePath.toString(), "--server-address=" + serverUrl,
-					"--auth-token=" + tokenArg);
+			List<String> command = new ArrayList<>();
+			command.add(exe.path().toString());
+			command.add("--server-address=" + serverUrl);
+			if (savedAuthToken != null && !tokenViaEnv) {
+				command.add("--auth-token=" + savedAuthToken);
+			}
+			addOptionIfSupported(command, exe, "client",
+					"OCT_ECLIPSE@" + Activator.getInstance().getBundle().getVersion().toString());
+			ProcessBuilder pb = new ProcessBuilder(command);
+			pb.environment().remove(AUTH_TOKEN_ENV);
+			if (savedAuthToken != null && tokenViaEnv) {
+				pb.environment().put(AUTH_TOKEN_ENV, savedAuthToken);
+			}
 			pb.redirectErrorStream(false);
 			Process started = pb.start();
 			currentProcess = started;
@@ -128,7 +160,21 @@ public class ServiceProcess implements AutoCloseable {
 		}
 	}
 
-	private void extractExecutable() throws IOException {
+	/** Re-resolved if the file is gone, e.g. the OSGi cache copy of a jar-shaped fragment was cleaned. */
+	private static synchronized Executable executable() throws IOException {
+		if (executable == null || !Files.isExecutable(executable.path())) {
+			Path path = locateExecutable();
+			String help = readHelp(path);
+			executable = new Executable(path, matches(HELP_OPTION, help), matches(HELP_ENV, help));
+		}
+		return executable;
+	}
+
+	/**
+	 * The binary in its {@code org.eclipse.oct.binary.*} fragment, run in place:
+	 * the fragments install unpacked ({@code Eclipse-BundleShape: dir}).
+	 */
+	private static Path locateExecutable() throws IOException {
 		String os = Platform.getOS();
 		String arch = Platform.getOSArch();
 
@@ -148,27 +194,64 @@ public class ServiceProcess implements AutoCloseable {
 		// executable, so a build that only produced one platform's binary would
 		// otherwise be handed to every other platform, where it starts and dies
 		// instantly instead of saying what is wrong.
-		InputStream binaryStream = getClass().getClassLoader().getResourceAsStream(resourcePath);
-		if (binaryStream == null) {
+		Bundle bundle = FrameworkUtil.getBundle(ServiceProcess.class);
+		URL entry = bundle != null ? FileLocator.find(bundle, IPath.fromPortableString(resourcePath)) : null;
+		if (entry == null) {
 			throw new IOException("No oct-service-process binary for " + os + "/" + arch
 					+ " in this installation (expected " + resourcePath
 					+ ", which ships in the org.eclipse.oct.binary.* fragment for this platform)");
 		}
 
-		Path tempDir = Files.createTempDirectory("oct-service-process-bin");
-		Path tempBinaryPath = tempDir.resolve("oct-service-process" + suffix);
-		Files.copy(binaryStream, tempBinaryPath, StandardCopyOption.REPLACE_EXISTING);
-		tempBinaryPath.toFile().setExecutable(true);
-		executablePath = tempBinaryPath;
+		// A jar-shaped fragment (e.g. in a test runtime) is unpacked into the OSGi cache once
+		Path path;
+		try {
+			path = URIUtil.toFile(URIUtil.toURI(FileLocator.toFileURL(entry))).toPath();
+		} catch (URISyntaxException e) {
+			throw new IOException("Cannot resolve the oct-service-process binary at " + entry, e);
+		}
+		// p2 sets the bit at install time (META-INF/p2.inf); a cache copy or a dev checkout may lack it
+		if (!Files.isExecutable(path) && !path.toFile().setExecutable(true)) {
+			throw new IOException(path + " is not executable and cannot be made so");
+		}
+		return path;
+	}
 
-		// Clean up temp dir on JVM exit
-		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-			try {
-				Files.deleteIfExists(tempBinaryPath);
-				Files.deleteIfExists(tempDir);
-			} catch (IOException ignored) {
+	/** Older service processes exit on an unknown option, so optional ones are only passed when listed. */
+	private static void addOptionIfSupported(List<String> command, Executable exe, String option, String value) {
+		if (exe.options().contains(option)) {
+			command.add("--" + option + "=" + value);
+		}
+	}
+
+	private static Set<String> matches(Pattern pattern, String help) {
+		Set<String> found = new HashSet<>();
+		Matcher matcher = pattern.matcher(help);
+		while (matcher.find()) {
+			found.add(matcher.group(1));
+		}
+		return found;
+	}
+
+	/** Empty if the help cannot be read, which leaves out every optional argument. */
+	private static String readHelp(Path executable) {
+		Process help = null;
+		try {
+			help = new ProcessBuilder(executable.toString(), "--help").redirectErrorStream(true).start();
+			if (!help.waitFor(5, TimeUnit.SECONDS)) {
+				LOG.warning("oct-service-process --help did not finish, starting it without optional arguments");
+				return "";
 			}
-		}));
+			return new String(help.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+		} catch (IOException e) {
+			LOG.log(Level.WARNING, "Could not read the options of oct-service-process", e);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		} finally {
+			if (help != null && help.isAlive()) {
+				help.destroyForcibly();
+			}
+		}
+		return "";
 	}
 
 	/** Best effort: the process reaper may already have closed the drained stream. */

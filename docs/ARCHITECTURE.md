@@ -9,7 +9,7 @@ the native OCT service, and the invariants that hold across both.
 |---|---|---|
 | `org.eclipse.oct.target` | `eclipse-target-definition` | Pins the target platform (Eclipse 2026-03; third-party jars come from the same release repo, not Orbit). Every other module resolves against it. |
 | `org.eclipse.oct` | `eclipse-plugin` | The plugin itself — all Java sources and third-party `lib/` jars. Carries no native executable. |
-| `org.eclipse.oct.binary.*` | `eclipse-plugin` | One fragment of `org.eclipse.oct` per platform (`linux.x86_64`, `win32.x86_64`, `macosx.aarch64`), each carrying only that platform's `oct-bin/oct-service-process-<platform>`. |
+| `org.eclipse.oct.binary.*` | `eclipse-plugin` | One fragment of `org.eclipse.oct` per platform (`linux.x86_64`, `win32.x86_64`, `macosx.aarch64`), each carrying only that platform's `oct-bin/oct-service-process-<platform>`. Installed unpacked (`Eclipse-BundleShape: dir`, made executable by `META-INF/p2.inf`), so `ServiceProcess` runs the binary in place. |
 | `org.eclipse.oct.tests` | `eclipse-plugin` | Headless JUnit conformance tests for classes kept deliberately workbench-free (e.g. `VersionedDocument`). A fragment of `org.eclipse.oct`, like `.tests.ui` below, for dependency resolution — but run via plain `maven-surefire-plugin` on the default `test` phase, never `tycho-surefire-plugin`: no OSGi boot, no workbench. |
 | `org.eclipse.oct.tests.ui` | `eclipse-test-plugin` | JUnit integration tests, run as an Eclipse test fragment against `org.eclipse.oct`. Needs a workbench because `org.eclipse.oct`'s own `AbstractUIPlugin` Activator does, not because the tests themselves touch SWT. |
 | `org.eclipse.oct.feature` | `eclipse-feature` | Packages `org.eclipse.oct` as an installable Eclipse feature. |

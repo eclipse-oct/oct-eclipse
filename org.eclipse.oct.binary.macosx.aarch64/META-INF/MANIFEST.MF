@@ -6,4 +6,5 @@ Bundle-Version: 1.0.0.qualifier
 Bundle-Vendor: Eclipse ECD
 Fragment-Host: org.eclipse.oct;bundle-version="1.0.0"
 Eclipse-PlatformFilter: (& (osgi.os=macosx) (osgi.arch=aarch64))
+Eclipse-BundleShape: dir
 Automatic-Module-Name: org.eclipse.oct.binary.macosx.aarch64
