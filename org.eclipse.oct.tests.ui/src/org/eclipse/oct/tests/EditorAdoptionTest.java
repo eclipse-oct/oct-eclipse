@@ -5,6 +5,8 @@
 package org.eclipse.oct.tests;
 
 import static org.eclipse.oct.tests.support.TestSync.awaitDocumentContent;
+import static org.eclipse.oct.tests.support.TestSync.pumpAndSleep;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -207,7 +209,86 @@ class EditorAdoptionTest {
 				"annotations must be attributed to the reporting peer");
 	}
 
+	@Test
+	@DisplayName("the host opening a file a guest already has open gets a clean editor")
+	void hostOpeningAGuestOpenedFileStaysClean() throws Exception {
+		guest.documents().awaitText(unopenedOctPath, UNOPENED_CONTENT);
+
+		ITextEditor editor = openHostEditorFromSessionView(unopenedOctPath);
+		try {
+			// Long enough for an applyEdit the sync might send to land
+			pumpAndSleep(2000);
+			assertEquals(UNOPENED_CONTENT, documentText(editor),
+					"the shared text equals the file on disk, so the host's buffer must not change");
+			assertFalse(isDirty(editor), "the host's editor must not be dirty: nothing differs from the file on disk");
+		} finally {
+			closeEditor(editor);
+		}
+	}
+
+	@Test
+	@DisplayName("the host opening a file a guest has unsaved edits in gets those edits, as a dirty editor")
+	void hostOpeningAGuestEditedFileShowsTheUnsavedEdits() throws Exception {
+		guest.documents().awaitText(unopenedOctPath, UNOPENED_CONTENT);
+		guest.documents().edit(unopenedOctPath, 0, 0, "GUEST ");
+		awaitDocumentContent(host, unopenedOctPath, "GUEST " + UNOPENED_CONTENT);
+
+		ITextEditor editor = openHostEditorFromSessionView(unopenedOctPath);
+		try {
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+			while (!("GUEST " + UNOPENED_CONTENT).equals(documentText(editor)) && System.nanoTime() < deadline) {
+				pumpAndSleep(50);
+			}
+			assertEquals("GUEST " + UNOPENED_CONTENT, documentText(editor),
+					"the shared text is authoritative, so the guest's unsaved edit must reach the host's buffer");
+			assertTrue(isDirty(editor), "the host's buffer differs from the file on disk, so the editor must be dirty");
+		} finally {
+			closeEditor(editor);
+		}
+	}
+
 	// ---------------------------------------------------------------
+
+	/** What clicking a peer's file in the Session view does. */
+	private ITextEditor openHostEditorFromSessionView(String protocolPath) {
+		host.editorManager().openWithEditor(protocolPath);
+		pumpUiEvents();
+		AtomicReference<ITextEditor> found = new AtomicReference<>();
+		Display.getDefault().syncExec(() -> {
+			IWorkbenchPage page = PlatformUI.getWorkbench().getActiveWorkbenchWindow().getActivePage();
+			for (var ref : page.getEditorReferences()) {
+				IEditorPart part = ref.getEditor(false);
+				IFile file = part != null ? part.getEditorInput().getAdapter(IFile.class) : null;
+				if (part instanceof ITextEditor textEditor && file != null
+						&& OctPaths.referToSameDocument(OctPaths.fromHostResource(file), protocolPath)) {
+					found.set(textEditor);
+					return;
+				}
+			}
+		});
+		assertNotNull(found.get(), "openWithEditor must open a text editor on " + protocolPath);
+		return found.get();
+	}
+
+	private static String documentText(ITextEditor editor) {
+		AtomicReference<String> text = new AtomicReference<>();
+		Display.getDefault()
+				.syncExec(() -> text.set(editor.getDocumentProvider().getDocument(editor.getEditorInput()).get()));
+		return text.get();
+	}
+
+	private static boolean isDirty(ITextEditor editor) {
+		AtomicReference<Boolean> dirty = new AtomicReference<>();
+		Display.getDefault().syncExec(() -> dirty.set(editor.isDirty()));
+		return dirty.get();
+	}
+
+	private static void closeEditor(ITextEditor editor) {
+		try {
+			Display.getDefault().syncExec(() -> editor.getSite().getPage().closeEditor(editor, false));
+		} catch (Exception ignored) {
+		}
+	}
 
 	private void openHostEditor() throws Exception {
 		AtomicReference<IEditorPart> ref = new AtomicReference<>();

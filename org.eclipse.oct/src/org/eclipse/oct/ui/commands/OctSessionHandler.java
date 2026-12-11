@@ -10,7 +10,8 @@ import java.util.List;
 import org.eclipse.core.commands.AbstractHandler;
 import org.eclipse.oct.internal.SessionService;
 import org.eclipse.oct.util.UIThread;
-import org.eclipse.swt.widgets.Display;
+import org.eclipse.ui.PlatformUI;
+import org.eclipse.ui.services.IEvaluationService;
 
 /**
  * Re-evaluates command enablement when a session starts or ends so toolbar
@@ -47,18 +48,27 @@ public abstract class OctSessionHandler extends AbstractHandler {
 			return;
 		}
 		hooked = true;
-		unsubs.add(svc.onSessionCreated.onEvent(__ -> refreshEnabled()));
-		unsubs.add(svc.onSessionClosed.onEvent(__ -> refreshEnabled()));
-		refreshEnabled();
+		unsubs.add(svc.onSessionCreated.onEvent(__ -> onSessionStateChanged()));
+		unsubs.add(svc.onSessionClosed.onEvent(__ -> onSessionStateChanged()));
+		// No sweep for the initial value: this runs from isEnabled(), i.e. from
+		// inside the very query a sweep would re-trigger.
+		UIThread.asyncExec(() -> setBaseEnabled(computeEnabled()));
 	}
 
-	private void refreshEnabled() {
-		Runnable update = () -> setBaseEnabled(computeEnabled());
-		Display display = Display.getCurrent();
-		if (display == null) {
-			UIThread.asyncExec(update);
-		} else {
-			update.run();
+	private void onSessionStateChanged() {
+		UIThread.asyncExec(() -> {
+			setBaseEnabled(computeEnabled());
+			requestEnablementSweep();
+		});
+	}
+
+	private static void requestEnablementSweep() {
+		if (!PlatformUI.isWorkbenchRunning()) {
+			return;
+		}
+		IEvaluationService evaluation = PlatformUI.getWorkbench().getService(IEvaluationService.class);
+		if (evaluation != null) {
+			evaluation.requestEvaluation("org.eclipse.oct.sessionActive");
 		}
 	}
 

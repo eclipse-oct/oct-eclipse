@@ -28,6 +28,7 @@ import org.eclipse.oct.protocol.Peer;
 import org.eclipse.oct.util.OctPaths;
 import org.eclipse.oct.util.UIThread;
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.custom.ScrolledComposite;
 import org.eclipse.swt.graphics.Color;
 import org.eclipse.swt.graphics.Cursor;
 import org.eclipse.swt.graphics.Font;
@@ -42,6 +43,7 @@ import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Label;
+import org.eclipse.swt.widgets.ScrollBar;
 import org.eclipse.swt.widgets.Table;
 import org.eclipse.swt.widgets.TableItem;
 import org.eclipse.ui.ISharedImages;
@@ -106,6 +108,7 @@ public class SessionView extends ViewPart {
 
 		root = new Composite(parent, SWT.NONE);
 		GridLayoutFactory.fillDefaults().applyTo(root);
+		root.setBackgroundMode(SWT.INHERIT_DEFAULT);
 
 		createEmptyPage(root);
 		createSessionPage(root);
@@ -124,12 +127,42 @@ public class SessionView extends ViewPart {
 	}
 
 	private void createEmptyPage(Composite parent) {
-		emptyPage = new Composite(parent, SWT.NONE);
-		GridDataFactory.fillDefaults().grab(true, true).applyTo(emptyPage);
-		GridLayoutFactory.fillDefaults().margins(16, 20).applyTo(emptyPage);
+		ScrolledComposite scroller = new ScrolledComposite(parent, SWT.V_SCROLL);
+		emptyPage = scroller;
+		GridDataFactory.fillDefaults().grab(true, true).applyTo(scroller);
+		scroller.setExpandHorizontal(true);
+		scroller.setExpandVertical(true);
 
-		EmptySessionPanel hero = new EmptySessionPanel(emptyPage, this::runCommand);
+		Composite content = new Composite(scroller, SWT.NONE);
+		GridLayoutFactory.fillDefaults().margins(16, 20).applyTo(content);
+		scroller.setContent(content);
+
+		scroller.setBackgroundMode(SWT.INHERIT_DEFAULT);
+		content.setBackgroundMode(SWT.INHERIT_DEFAULT);
+
+		EmptySessionPanel hero = new EmptySessionPanel(content, this::runCommand);
 		GridDataFactory.fillDefaults().grab(true, true).align(SWT.FILL, SWT.CENTER).applyTo(hero);
+
+		ScrollBar bar = scroller.getVerticalBar();
+		if (bar != null) {
+			bar.setIncrement(16);
+		}
+		// Recomputed per resize rather than set once, because the hint label
+		// wraps: how tall the content needs to be depends on how wide it is.
+		scroller.addListener(SWT.Resize, __ -> updateEmptyPageExtent(scroller, content));
+		updateEmptyPageExtent(scroller, content);
+	}
+
+	private static void updateEmptyPageExtent(ScrolledComposite scroller, Composite content) {
+		int width = scroller.getClientArea().width;
+		if (width <= 0) {
+			return;
+		}
+		scroller.setMinHeight(content.computeSize(width, SWT.DEFAULT).y);
+		ScrollBar bar = scroller.getVerticalBar();
+		if (bar != null) {
+			bar.setPageIncrement(Math.max(bar.getIncrement(), scroller.getClientArea().height));
+		}
 	}
 
 	private void runCommand(String commandId) {

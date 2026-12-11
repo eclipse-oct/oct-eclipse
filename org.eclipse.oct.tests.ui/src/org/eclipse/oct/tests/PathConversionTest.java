@@ -157,6 +157,17 @@ class PathConversionTest {
 	}
 
 	@Test
+	@DisplayName("stat reports the modification time of the file on disk in epoch millis")
+	void statReportsRealModificationTime() throws Exception {
+		IFile hostFile = hostProject.getFile("test.txt");
+		FileSystemStat file = fs.stat(projectName + "/test.txt", hostId).get(15, TimeUnit.SECONDS);
+		assertNotNull(file);
+		assertEquals(hostFile.getLocalTimeStamp(), file.mtime,
+				"mtime must be the file's time on disk, not Eclipse's modification counter");
+		assertTrue(file.ctime > 0 && file.ctime <= System.currentTimeMillis(), "ctime must be a time, got " + file.ctime);
+	}
+
+	@Test
 	@DisplayName("stat of a missing path returns null")
 	void statOfMissingPath() throws Exception {
 		FileSystemStat missing = fs.stat(projectName + "/does-not-exist.txt", hostId).get(15, TimeUnit.SECONDS);

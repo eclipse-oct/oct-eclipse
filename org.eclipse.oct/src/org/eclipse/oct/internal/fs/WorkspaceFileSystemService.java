@@ -6,6 +6,8 @@ package org.eclipse.oct.internal.fs;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -54,8 +56,9 @@ public class WorkspaceFileSystemService implements WorkspaceFileSystemServiceHol
 		}
 
 		FileType type = getFileType(resource);
-		long mtime = resource.getModificationStamp();
-		long ctime = resource.getLocalTimeStamp();
+		// Epoch millis, not getModificationStamp(): that is a change counter, not a time
+		long mtime = resource.getLocalTimeStamp();
+		long ctime = creationTime(resource, mtime);
 		long size = 0;
 		if (resource instanceof IFile file) {
 			try {
@@ -64,6 +67,18 @@ public class WorkspaceFileSystemService implements WorkspaceFileSystemServiceHol
 			}
 		}
 		return new FileSystemStat(type, mtime, ctime, size, null);
+	}
+
+	private static long creationTime(IResource resource, long fallback) {
+		IPath location = resource.getLocation();
+		if (location == null) {
+			return fallback;
+		}
+		try {
+			return Files.readAttributes(location.toFile().toPath(), BasicFileAttributes.class).creationTime().toMillis();
+		} catch (IOException e) {
+			return fallback;
+		}
 	}
 
 	public FileContent readFile(String path) {
